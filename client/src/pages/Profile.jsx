@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { IconWallet } from '@tabler/icons-react';
 import Layout from '../components/Layout';
 import ConfirmDialog from '../components/ConfirmDialog';
+import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { API_URL, authHeader } from '../config';
 
 function Profile() {
@@ -282,6 +283,8 @@ function Profile() {
           </form>
         </div>
       </div>
+
+      <div className="mt-6"><PrivacyConsentCard /></div>
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
     </Layout>

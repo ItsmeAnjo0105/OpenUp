@@ -33,7 +33,7 @@ const privateKey = process.env.JAAS_PRIVATE_KEY
   : fs.readFileSync(path.resolve(__dirname, process.env.JAAS_PRIVATE_KEY_PATH), 'utf8');
 
 const app = express();
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
 const server = createServer(app);
 const io = new Server(server, {
@@ -106,6 +106,19 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY
 
 app.use(cors());
 app.use(express.json());
+
+// Log every 5xx response (method, path, error message) so failures that a
+// route reports with res.status(500).json({ error }) show up in the server log.
+app.use((req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode >= 500) {
+      console.error(`[${res.statusCode}] ${req.method} ${req.originalUrl} -> ${body && body.error ? body.error : JSON.stringify(body)}`);
+    }
+    return json(body);
+  };
+  next();
+});
 
 // Live booking-status sync for Resident Inquiries. Every route that changes a
 // Booking or Payment (request, approve, decline, pay, verify, reschedule,
@@ -194,10 +207,80 @@ function requireAuth(req, res, next) {
 
   try {
     req.user = jwt.verify(token, process.env.JWT_SECRET);
-    next();
   } catch {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
+  if (!CONSENT_ROLES.has(req.user.role) || isConsentExemptPath(req.path)) return next();
+  hasCurrentConsent(req.user.user_id)
+    .then((ok) => (ok ? next() : res.status(403).json(CONSENT_REQUIRED_BODY)))
+    .catch((err) => res.status(500).json({ error: err.message }));
+}
+
+// ---------------------------------------------------------------------------
+// Privacy & Consent
+// ---------------------------------------------------------------------------
+// Bump this when the Privacy Policy changes enough to need renewed consent:
+// everyone whose accepted version differs is asked to agree again. Keep it in
+// sync with client/src/utils/privacyPolicy.js (POLICY_VERSION).
+const PRIVACY_POLICY_VERSION = '1.0';
+// The three roles that must consent before using OpenUp. The system Admin
+// administers the policy itself, so it isn't gated.
+const CONSENT_ROLES = new Set(['resident', 'psychologist', 'lgu']);
+const CONSENT_REQUIRED_BODY = {
+  error: 'Please review and accept the Privacy Policy and Consent to continue.',
+  code: 'CONSENT_REQUIRED',
+};
+// Routes a user without consent can still call: reading/recording their
+// consent, confirming who they are, and logging out.
+function isConsentExemptPath(p) {
+  return p.startsWith('/consent') || p === '/auth/me';
+}
+
+// user_id -> { ok, role, at }. Consent is checked on every request, so cache
+// the answer briefly; any consent change clears that user's entry at once.
+const consentCache = new Map();
+const CONSENT_CACHE_MS = 60 * 1000;
+let consentTableMissingWarned = false;
+
+async function hasCurrentConsent(userId) {
+  const key = Number(userId);
+  const hit = consentCache.get(key);
+  if (hit && Date.now() - hit.at < CONSENT_CACHE_MS) return hit.ok;
+  const { data, error } = await supabase
+    .from('User_Consent').select('status, policy_version').eq('user_id', key).maybeSingle();
+  if (error) {
+    // Before db/privacy_consent.sql is run there is nothing to check against;
+    // don't lock every user out of the app because of that.
+    if (/User_Consent/.test(error.message)) {
+      if (!consentTableMissingWarned) {
+        console.warn('[consent] User_Consent table missing -- run db/privacy_consent.sql. Consent is NOT enforced until then.');
+        consentTableMissingWarned = true;
+      }
+      return true;
+    }
+    throw error;
+  }
+  const ok = Boolean(data && data.status === 'accepted' && data.policy_version === PRIVACY_POLICY_VERSION);
+  consentCache.set(key, { ok, at: Date.now() });
+  return ok;
+}
+
+// For the older routes that take the user id from the URL/body instead of a
+// token (mood check-in, bookings, insights...): look up that user's role and
+// require consent the same way requireAuth does.
+function requireConsentFor(getUserId) {
+  return async (req, res, next) => {
+    const userId = Number(getUserId(req));
+    if (!userId) return next(); // the route's own validation reports the missing id
+    try {
+      const { data: u } = await supabase.from('User').select('role').eq('user_id', userId).maybeSingle();
+      if (!u || !CONSENT_ROLES.has(u.role)) return next();
+      if (await hasCurrentConsent(userId)) return next();
+      return res.status(403).json(CONSENT_REQUIRED_BODY);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  };
 }
 
 // Use after requireAuth. requireRole('admin', 'psychologist') etc.
@@ -272,7 +355,7 @@ app.get('/barangays', async (req, res) => {
   res.json(data);
 });
 
-app.get('/bookings/user/:userId', async (req, res) => {
+app.get('/bookings/user/:userId', requireConsentFor((req) => req.params.userId), async (req, res) => {
   const { userId } = req.params;
 
   const { data, error } = await supabase
@@ -2511,7 +2594,7 @@ app.get('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, re
 // per barangay: an admin creates it, hands the credentials to that barangay's
 // office, and they log in as themselves from then on (mirrors real municipal
 // accounts -- no public self-signup for this role).
-const LGU_EMAIL_RE = /^[^s@]+@[^s@]+.[^s@]+$/;
+const LGU_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LGU_MIN_PASSWORD = 8;
 
 app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, res) => {
@@ -2844,6 +2927,167 @@ app.get('/lgu/me/dashboard', requireAuth, requireRole('lgu'), async (req, res) =
         index: levels.length > 0 ? Math.round((levels.filter((v) => v >= 3).length / levels.length) * 100) : null,
       };
     }),
+  });
+});
+
+// GET /lgu/me/wellness-index -- detailed, aggregate-only breakdown behind the
+// Community Wellness Index for the LGU's own barangay. Never returns
+// individual residents' moods: only counts and percentages.
+//
+// Index = of residents who checked in during the window, the share whose MOST
+// RECENT check-in was mood level 3 ("Okay") or better (same formula as the
+// dashboard's wellness_index).
+const WELLNESS_WINDOW_DAYS = 30;
+const WELLNESS_TREND_WEEKS = 12;
+// Below this many residents in a group, percentages swing wildly and could
+// hint at individuals -- the page labels such figures as a small sample.
+const WELLNESS_SMALL_SAMPLE = 5;
+const MOOD_LEVEL_GROUPS = [
+  { level: 5, label: 'Great', examples: 'Calm, Happy, Energetic, Grateful' },
+  { level: 4, label: 'Good', examples: 'Good, Excited' },
+  { level: 3, label: 'Okay', examples: 'Okay, Confused, Tired' },
+  { level: 2, label: 'Struggling', examples: 'Down, Anxious, Overwhelmed, Irritated' },
+  { level: 1, label: 'Low', examples: 'Sad, Depressed, Feeling guilty, Very self-critical' },
+];
+
+function wellnessIndexOf(levels) {
+  return levels.length > 0 ? Math.round((levels.filter((v) => v >= 3).length / levels.length) * 100) : null;
+}
+
+// Local calendar date as YYYY-MM-DD (Mood_Entry.entry_date is a plain date).
+function localDateOnly(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+app.get('/lgu/me/wellness-index', requireAuth, requireRole('lgu'), async (req, res) => {
+  const barangayId = await getOwnBarangayId(req.user.user_id);
+  if (!barangayId) return res.status(404).json({ error: 'Account not found' });
+
+  const { data: barangay } = await supabase
+    .from('Barangay').select('barangay_id, name, city').eq('barangay_id', barangayId).maybeSingle();
+
+  const { data: residents, error: residentsError } = await supabase
+    .from('User').select('user_id').eq('role', 'resident').eq('barangay_id', barangayId);
+  if (residentsError) return res.status(500).json({ error: residentsError.message });
+  const residentIds = residents.map((r) => r.user_id);
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  // Last 30 days including today.
+  const windowStart = new Date(today);
+  windowStart.setDate(windowStart.getDate() - (WELLNESS_WINDOW_DAYS - 1));
+  const previousStart = new Date(windowStart);
+  previousStart.setDate(previousStart.getDate() - WELLNESS_WINDOW_DAYS);
+  // Weeks run Monday-Sunday; the last one is the current (partial) week.
+  const currentWeekStart = new Date(today);
+  currentWeekStart.setDate(currentWeekStart.getDate() - ((currentWeekStart.getDay() + 6) % 7));
+  const trendStart = new Date(currentWeekStart);
+  trendStart.setDate(trendStart.getDate() - (WELLNESS_TREND_WEEKS - 1) * 7);
+  const fetchFrom = trendStart < previousStart ? trendStart : previousStart;
+
+  let entries = [];
+  if (residentIds.length > 0) {
+    const query = (cols) => supabase
+      .from('Mood_Entry')
+      .select(cols)
+      .in('user_id', residentIds)
+      .gte('entry_date', localDateOnly(fetchFrom))
+      .order('entry_date', { ascending: true });
+    let { data, error } = await query('user_id, entry_date, mood_level, tags');
+    // Tolerate db/mood_entry_tags.sql not having been run.
+    if (error && error.message.includes('tags')) ({ data, error } = await query('user_id, entry_date, mood_level'));
+    if (error) return res.status(500).json({ error: error.message });
+    entries = data || [];
+  }
+
+  // Latest entry per resident inside [start, end), compared as YYYY-MM-DD.
+  const latestIn = (start, end) => {
+    const s = localDateOnly(start), e = localDateOnly(end);
+    const latest = new Map();
+    for (const m of entries) {
+      if (m.entry_date >= s && m.entry_date < e) latest.set(m.user_id, m.mood_level); // ascending -> last wins
+    }
+    return latest;
+  };
+
+  const current = latestIn(windowStart, tomorrow);
+  const previous = latestIn(previousStart, windowStart);
+  const currentLevels = [...current.values()];
+  const index = wellnessIndexOf(currentLevels);
+  const previousIndex = wellnessIndexOf([...previous.values()]);
+
+  const distribution = MOOD_LEVEL_GROUPS.map((g) => ({
+    ...g,
+    residents: currentLevels.filter((v) => v === g.level).length,
+  }));
+
+  // What residents said was affecting them when they checked in Struggling/Low
+  // (level 1-2) during the window -- distinct residents per factor.
+  const windowStartStr = localDateOnly(windowStart);
+  const factorResidents = new Map();
+  const lowResidents = new Set();
+  const lowResidentsWithFactors = new Set();
+  for (const m of entries) {
+    if (m.entry_date < windowStartStr || m.mood_level > 2) continue;
+    lowResidents.add(m.user_id);
+    if (!Array.isArray(m.tags) || m.tags.length === 0) continue;
+    lowResidentsWithFactors.add(m.user_id);
+    for (const t of m.tags) {
+      if (!factorResidents.has(t)) factorResidents.set(t, new Set());
+      factorResidents.get(t).add(m.user_id);
+    }
+  }
+  const factors = [...factorResidents.entries()]
+    .map(([factor, set]) => ({ factor, residents: set.size }))
+    .sort((a, b) => b.residents - a.residents || a.factor.localeCompare(b.factor));
+
+  const weekly = [];
+  for (let i = 0; i < WELLNESS_TREND_WEEKS; i++) {
+    const start = new Date(trendStart);
+    start.setDate(start.getDate() + i * 7);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 7);
+    const levels = [...latestIn(start, end).values()];
+    const last = new Date(end);
+    last.setDate(last.getDate() - 1);
+    weekly.push({
+      week_start: localDateOnly(start),
+      week_end: localDateOnly(last),
+      is_current: i === WELLNESS_TREND_WEEKS - 1,
+      checked_in: levels.length,
+      okay_or_better: levels.filter((v) => v >= 3).length,
+      index: wellnessIndexOf(levels),
+    });
+  }
+
+  const okayOrBetter = currentLevels.filter((v) => v >= 3).length;
+
+  res.json({
+    barangay,
+    window_days: WELLNESS_WINDOW_DAYS,
+    window_start: windowStartStr,
+    window_end: localDateOnly(today),
+    small_sample_threshold: WELLNESS_SMALL_SAMPLE,
+    resident_count: residentIds.length,
+    checked_in_count: currentLevels.length,
+    participation_rate: residentIds.length > 0 ? Math.round((currentLevels.length / residentIds.length) * 100) : null,
+    check_ins: entries.filter((m) => m.entry_date >= windowStartStr).length,
+    okay_or_better_count: okayOrBetter,
+    below_okay_count: currentLevels.length - okayOrBetter,
+    index,
+    previous_index: previousIndex,
+    previous_checked_in_count: previous.size,
+    delta: index != null && previousIndex != null ? index - previousIndex : null,
+    distribution,
+    low_mood_residents: lowResidents.size,
+    low_mood_residents_with_factors: lowResidentsWithFactors.size,
+    factors,
+    weekly,
   });
 });
 
@@ -4216,7 +4460,7 @@ app.post('/admin/bookings/:id/reassign', requireAuth, requireRole('admin'), asyn
 // against (GET /psychologists/:id/availability) already only ever offers genuinely
 // free slots, so there's nothing left to approve. A Payment is always created here:
 // 'paid' if a Care Credit covered it, 'pending' (needs /payments/:id/checkout) if not.
-app.post('/bookings', async (req, res) => {
+app.post('/bookings', requireConsentFor((req) => req.body?.resident_id), async (req, res) => {
   const { resident_id, psychologist_id, schedule, use_credit } = req.body;
 
   if (!resident_id || !psychologist_id || !schedule) {
@@ -6633,6 +6877,83 @@ app.post('/trusted-contacts/:id/alert', requireAuth, async (req, res) => {
   res.status(201).json({ ...data[0], contact_name: contact.name });
 });
 
+// GET /consent/me -- the logged-in user's consent status for the CURRENT
+// Privacy Policy version. "required" tells the app to show the consent screen.
+app.get('/consent/me', requireAuth, async (req, res) => {
+  const applies = CONSENT_ROLES.has(req.user.role);
+  const { data, error } = await supabase
+    .from('User_Consent')
+    .select('status, policy_version, consented_at, updated_at')
+    .eq('user_id', req.user.user_id)
+    .maybeSingle();
+  if (error) {
+    if (/User_Consent/.test(error.message)) {
+      return res.json({ applies, required: false, current_version: PRIVACY_POLICY_VERSION, setup_error: 'Run db/privacy_consent.sql to enable Privacy & Consent.' });
+    }
+    return res.status(500).json({ error: error.message });
+  }
+  const accepted = Boolean(data && data.status === 'accepted' && data.policy_version === PRIVACY_POLICY_VERSION);
+  res.json({
+    applies,
+    required: applies && !accepted,
+    current_version: PRIVACY_POLICY_VERSION,
+    status: data?.status || null,
+    // accepted an older version -> show "the policy was updated" wording
+    outdated: Boolean(data && data.status === 'accepted' && data.policy_version !== PRIVACY_POLICY_VERSION),
+    policy_version: data?.policy_version || null,
+    consented_at: data?.consented_at || null,
+    updated_at: data?.updated_at || null,
+  });
+});
+
+async function recordConsent(user, action) {
+  const now = new Date().toISOString();
+  const row = {
+    user_id: user.user_id,
+    role: user.role,
+    status: action,
+    policy_version: PRIVACY_POLICY_VERSION,
+    updated_at: now,
+    ...(action === 'accepted' ? { consented_at: now } : {}),
+  };
+  // One row per user: upsert, never insert a second record.
+  const { data, error } = await supabase
+    .from('User_Consent').upsert([row], { onConflict: 'user_id' })
+    .select('status, policy_version, consented_at, updated_at').single();
+  if (error) return { error };
+  consentCache.delete(Number(user.user_id));
+  const { error: logError } = await supabase.from('User_Consent_Event').insert([{
+    user_id: user.user_id, role: user.role, action, policy_version: PRIVACY_POLICY_VERSION,
+  }]);
+  if (logError) console.error('[consent] could not log event:', logError.message);
+  return { data };
+}
+
+// POST /consent/me  { decision: 'accepted' | 'declined', policy_version }
+app.post('/consent/me', requireAuth, async (req, res) => {
+  if (!CONSENT_ROLES.has(req.user.role)) return res.status(400).json({ error: 'Consent is not required for this account.' });
+  const decision = req.body?.decision;
+  if (!['accepted', 'declined'].includes(decision)) return res.status(400).json({ error: "decision must be 'accepted' or 'declined'" });
+  // The user must be agreeing to the version they were actually shown.
+  if (decision === 'accepted' && req.body?.policy_version !== PRIVACY_POLICY_VERSION) {
+    return res.status(409).json({ error: 'The Privacy Policy was just updated. Please review the latest version.', current_version: PRIVACY_POLICY_VERSION });
+  }
+  const { data, error } = await recordConsent(req.user, decision);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ...data, required: decision !== 'accepted', current_version: PRIVACY_POLICY_VERSION });
+});
+
+// POST /consent/me/withdraw -- the user takes back their consent. Their
+// account stays, but every feature that needs consent is blocked until they
+// agree again (or ask the administrator to delete their data).
+app.post('/consent/me/withdraw', requireAuth, async (req, res) => {
+  if (!CONSENT_ROLES.has(req.user.role)) return res.status(400).json({ error: 'Consent is not required for this account.' });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: 'Please confirm that you want to withdraw your consent.' });
+  const { data, error } = await recordConsent(req.user, 'withdrawn');
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ...data, required: true, current_version: PRIVACY_POLICY_VERSION });
+});
+
 // GET /auth/me — round-trips the stored token: confirms it's still valid and returns
 // who it belongs to. The frontend calls this on app load to detect an expired/invalid
 // stored token instead of silently trusting whatever's in localStorage forever.
@@ -7492,7 +7813,7 @@ async function escalateCrisis(userId) {
   return { matched: true, booking: data.booking };
 }
 
-app.post('/crisis-match', async (req, res) => {
+app.post('/crisis-match', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
   const { user_id } = req.body;
   if (!user_id) return res.status(400).json({ error: 'user_id is required' });
 
@@ -7697,7 +8018,7 @@ app.delete('/crisis-companion/conversations/:id', requireAuth, async (req, res) 
 // POST /crisis-companion/rate — a resident's own rating of an AI Crisis
 // Companion conversation (1-5). Feeds the AI Effectiveness Tracker's View
 // User Ratings -- the one signal nothing else in this app could stand in for.
-app.post('/crisis-companion/rate', async (req, res) => {
+app.post('/crisis-companion/rate', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
   const { user_id, rating } = req.body;
   const numericRating = Number(rating);
   if (!user_id || !Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5) {
@@ -7712,7 +8033,7 @@ app.post('/crisis-companion/rate', async (req, res) => {
   res.status(201).json(data[0]);
 });
 
-app.post('/mood-entries', async (req, res) => {
+app.post('/mood-entries', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
   const { user_id, mood_level, mood_label } = req.body;
   if (!user_id || !mood_level) {
     return res.status(400).json({ error: 'user_id and mood_level are required' });
@@ -7763,7 +8084,7 @@ app.post('/mood-entries', async (req, res) => {
 // PATCH /mood-entries/today — saves the optional "what's contributing to
 // this?" tags against the mood the resident already logged today. Separate
 // from POST so picking tags afterward never re-touches mood_level/mood_label.
-app.patch('/mood-entries/today', async (req, res) => {
+app.patch('/mood-entries/today', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
   const { user_id, tags } = req.body;
   if (!user_id) return res.status(400).json({ error: 'user_id is required' });
 
@@ -7780,7 +8101,7 @@ app.patch('/mood-entries/today', async (req, res) => {
   res.json(data[0]);
 });
 
-app.get('/mood-entries/user/:userId', async (req, res) => {
+app.get('/mood-entries/user/:userId', requireConsentFor((req) => req.params.userId), async (req, res) => {
   const { userId } = req.params;
   const { data, error } = await supabase
     .from('Mood_Entry')
@@ -7961,7 +8282,7 @@ const FACTOR_FOLLOWUPS = {
   Loneliness: 'Worth noticing — want to check in on your support system?',
 };
 
-app.get('/insights/user/:userId', async (req, res) => {
+app.get('/insights/user/:userId', requireConsentFor((req) => req.params.userId), async (req, res) => {
   const { userId } = req.params;
   const cards = [];
 

@@ -220,6 +220,7 @@ function TiltCard({ children, className = '' }) {
 // pages, just rendered inline so "Get Started" never leaves the landing page.
 function InlineAuthCard({ mode, onModeChange, onClose }) {
   const [barangays, setBarangays] = useState([]);
+  const [barangayError, setBarangayError] = useState('');
   const [signupForm, setSignupForm] = useState({
     name: '', email: '', password: '', role: 'resident', barangay_id: '',
     license_no: '', credentials: '',
@@ -231,7 +232,13 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
   const navigate = useNavigate();
 
   useEffect(() => {
-    fetch(`${API_URL}/barangays`).then((res) => res.json()).then(setBarangays).catch(() => {});
+    fetch(`${API_URL}/barangays`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (Array.isArray(data)) setBarangays(data);
+        else setBarangayError('Could not load the barangay list. The server may be starting up. Wait a moment and refresh the page.');
+      })
+      .catch(() => setBarangayError('Could not load the barangay list. The server may be starting up. Wait a moment and refresh the page.'));
   }, []);
 
   const switchMode = (next) => {
@@ -343,6 +350,7 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
                 <option value="">Select your barangay</option>
                 {barangays.map((b) => <option key={b.barangay_id} value={b.barangay_id}>{b.name}</option>)}
               </select>
+              {barangayError && <p className="text-red-600 text-xs mt-1">{barangayError}</p>}
             </div>
 
             {error && <p className="text-red-600 text-sm">{error}</p>}

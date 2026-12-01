@@ -103,7 +103,8 @@ function PsychologistCard({ psychologist, onBook, onMessage }) {
         <div className="flex items-center gap-2 mt-4">
           <button
             onClick={() => onMessage(psychologist)}
-            title="Message this psychologist"
+            title="Ask a question before booking"
+            aria-label="Message this psychologist to ask a question before booking"
             className="shrink-0 w-10 h-10 flex items-center justify-center rounded-full border transition-colors hover:bg-brand-ink/5"
             style={{ borderColor: 'rgba(28,36,32,0.15)', color: '#2b4d3f' }}
           >

@@ -3,6 +3,7 @@ import { IconUserCircle } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
 import { API_URL, authHeader } from '../config';
+import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { playHover, playClick } from '../utils/sound';
 
 function initials(name) {
@@ -154,6 +155,8 @@ function LguProfile() {
           </form>
         </div>
       )}
+
+      <div className="mt-6"><PrivacyConsentCard /></div>
     </LguLayout>
   );
 }

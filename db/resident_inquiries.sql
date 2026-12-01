@@ -27,13 +27,29 @@ CREATE INDEX IF NOT EXISTS idx_inquiry_message_psych_unread
   ON "Inquiry_Message" (psychologist_id, sender_role)
   WHERE read_at IS NULL;
 
+-- Surrogate primary key + UNIQUE pair, NOT a composite (resident_id,
+-- psychologist_id) primary key: PostgREST treats a table whose primary key is
+-- made of FKs to two tables as a many-to-many junction, which would make every
+-- existing Psychologist(User(name)) embed ambiguous (PGRST201).
 CREATE TABLE IF NOT EXISTS "Inquiry_Thread" (
+  thread_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   resident_id INT NOT NULL REFERENCES "User"(user_id) ON DELETE CASCADE,
   psychologist_id INT NOT NULL REFERENCES "Psychologist"(psychologist_id) ON DELETE CASCADE,
   resolved_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (resident_id, psychologist_id)
+  CONSTRAINT inquiry_thread_pair_unique UNIQUE (resident_id, psychologist_id)
 );
+
+-- Fix for databases where an earlier version created the composite primary key.
+DO $
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = 'public' AND table_name = 'Inquiry_Thread' AND column_name = 'thread_id') THEN
+    ALTER TABLE "Inquiry_Thread" DROP CONSTRAINT IF EXISTS "Inquiry_Thread_pkey";
+    ALTER TABLE "Inquiry_Thread" ADD CONSTRAINT inquiry_thread_pair_unique UNIQUE (resident_id, psychologist_id);
+    ALTER TABLE "Inquiry_Thread" ADD COLUMN thread_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY;
+  END IF;
+END $;
 
 -- Copy legacy booking chat history. Marked read (read_at = created_at) so years
 -- of already-seen history don't suddenly appear as unread.
@@ -48,3 +64,6 @@ WHERE NOT EXISTS (
 
 ALTER TABLE "Inquiry_Message" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Inquiry_Thread" ENABLE ROW LEVEL SECURITY;
+
+-- Make the API pick up the new relationships immediately.
+NOTIFY pgrst, 'reload schema';

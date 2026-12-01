@@ -5,6 +5,7 @@ import {
 import PsychologistLayout from '../components/PsychologistLayout';
 import CredentialsSection from '../components/verification/CredentialsSection';
 import { API_URL, authHeader } from '../config';
+import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { displayStatus, CONSULTATION_TYPE_LABEL, SESSION_DURATIONS } from '../utils/verificationStatus';
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -352,6 +353,8 @@ function PsychologistProfile() {
 
           {/* 4 + 5. Credentials and verification status */}
           <CredentialsSection onStatus={onVerificationStatus} />
+
+          <PrivacyConsentCard />
         </div>
       )}
     </PsychologistLayout>

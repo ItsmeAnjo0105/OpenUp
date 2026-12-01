@@ -4,6 +4,7 @@ import { API_URL } from '../config';
 
 function Signup() {
   const [barangays, setBarangays] = useState([]);
+  const [barangayError, setBarangayError] = useState('');
   const [form, setForm] = useState({
     name: '', email: '', password: '', role: 'resident', barangay_id: '',
     license_no: '', credentials: '',
@@ -15,8 +16,11 @@ function Signup() {
   useEffect(() => {
     fetch(`${API_URL}/barangays`)
       .then((res) => res.json())
-      .then(setBarangays)
-      .catch(() => {});
+      .then((data) => {
+        if (Array.isArray(data)) setBarangays(data);
+        else setBarangayError('Could not load the barangay list. The server may be starting up. Wait a moment and refresh the page.');
+      })
+      .catch(() => setBarangayError('Could not load the barangay list. The server may be starting up. Wait a moment and refresh the page.'));
   }, []);
 
   const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
@@ -123,6 +127,7 @@ function Signup() {
                 <option key={b.barangay_id} value={b.barangay_id}>{b.name}</option>
               ))}
             </select>
+            {barangayError && <p className="text-red-600 text-xs mt-1">{barangayError}</p>}
           </div>
 
           {error && <p className="text-red-600 text-sm">{error}</p>}

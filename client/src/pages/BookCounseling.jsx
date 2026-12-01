@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { IconArrowLeft, IconSearch, IconCalendarEvent, IconChevronRight, IconUsersGroup, IconMoodSad, IconMoodEmpty, IconCloudRain, IconHeartHandshake, IconUsers, IconWallet } from '@tabler/icons-react';
+import { IconArrowLeft, IconSearch, IconCalendarEvent, IconChevronRight, IconUsersGroup, IconMoodSad, IconMoodEmpty, IconCloudRain, IconHeartHandshake, IconUsers, IconWallet, IconMessageCircle2, IconCircleCheck, IconAlertTriangle } from '@tabler/icons-react';
 import Layout from '../components/Layout';
 import PsychologistCard from '../components/PsychologistCard';
 import BookingCalendar from '../components/BookingCalendar';
@@ -35,6 +35,8 @@ function BookCounseling() {
   const [useCredit, setUseCredit] = useState(true);
   const [activeInquiry, setActiveInquiry] = useState(null);
   const [payingId, setPayingId] = useState(null);
+  // Shown after a booking goes through: { name, dateLabel, coverage, note }
+  const [bookingSuccess, setBookingSuccess] = useState(null);
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
 
   const loadCareCredits = () => {
@@ -47,7 +49,7 @@ function BookCounseling() {
   useEffect(() => {
     fetch(`${API_URL}/psychologists`)
       .then((res) => res.json())
-      .then(setPsychologists)
+      .then((data) => setPsychologists(Array.isArray(data) ? data : []))
       .catch(() => {});
 
     loadCareCredits();
@@ -176,6 +178,17 @@ function BookCounseling() {
     });
   };
 
+  const showBookingSuccess = (coverage, note = '') => {
+    setBookingSuccess({
+      name: selected.User?.name || 'your psychologist',
+      dateLabel: new Date(schedule).toLocaleString('en-PH', { dateStyle: 'full', timeStyle: 'short' }),
+      coverage,
+      note,
+    });
+    setLoading(false);
+    closeModal();
+  };
+
   const submitBooking = async () => {
     setStatus('');
     setLoading(true);
@@ -203,9 +216,7 @@ function BookCounseling() {
 
       // Covered by a Care Credit -- nothing more to pay.
       if (data.payment?.status === 'paid') {
-        setStatus('Session confirmed! Your Care Credit covered the cost.');
-        setLoading(false);
-        setTimeout(() => closeModal(), 1800);
+        showBookingSuccess('Covered by your Care Credit.');
         return;
       }
 
@@ -219,23 +230,17 @@ function BookCounseling() {
           });
           const payData = await payRes.json();
           if (!payRes.ok) {
-            setStatus(`Session confirmed, but payment could not be completed: ${payData.error || 'unknown error'}. You can pay from your Dashboard.`);
-            setLoading(false);
+            showBookingSuccess('Payment pending.', `Your payment could not be completed (${payData.error || 'unknown error'}). You can pay from View Scheduled Sessions or your Dashboard.`);
             return;
           }
-          setStatus('Payment received! Session confirmed.');
-          setLoading(false);
-          setTimeout(() => closeModal(), 1800);
+          showBookingSuccess(`Paid ₱${Number(data.payment.amount ?? selected.session_price).toLocaleString()}.`);
         } catch {
-          setStatus('Session confirmed, but could not reach the payment service. You can pay from your Dashboard.');
-          setLoading(false);
+          showBookingSuccess('Payment pending.', 'We could not reach the payment service. You can pay from View Scheduled Sessions or your Dashboard.');
         }
         return;
       }
 
-      setStatus('Session confirmed!');
-      setLoading(false);
-      setTimeout(() => closeModal(), 1800);
+      showBookingSuccess('');
     } catch {
       setStatus('Could not reach the server.');
       setLoading(false);
@@ -293,6 +298,31 @@ function BookCounseling() {
               </button>
             );
           })}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+          <div className="flex items-start gap-3 bg-brand-surface rounded-2xl border border-brand-ink/10 p-4">
+            <span className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-white" style={{ backgroundColor: '#2b4d3f' }}>
+              <IconCalendarEvent size={17} />
+            </span>
+            <div>
+              <p className="text-sm font-semibold">Already know your psychologist?</p>
+              <p className="text-xs text-brand-ink/60 mt-0.5">
+                Tap <span className="font-medium text-brand-ink/80">Book an appointment</span> to pick a time and confirm your session right away.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-start gap-3 bg-brand-surface rounded-2xl border border-brand-ink/10 p-4">
+            <span className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center border" style={{ borderColor: 'rgba(28,36,32,0.15)', color: '#2b4d3f' }}>
+              <IconMessageCircle2 size={17} />
+            </span>
+            <div>
+              <p className="text-sm font-semibold">Have questions first?</p>
+              <p className="text-xs text-brand-ink/60 mt-0.5">
+                Tap the <span className="font-medium text-brand-ink/80">message icon</span> on a psychologist&apos;s card to send an inquiry before you book.
+              </p>
+            </div>
+          </div>
         </div>
 
         {psychologists.length === 0 ? (
@@ -479,6 +509,49 @@ function BookCounseling() {
       </div>
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
+
+      {bookingSuccess && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-6" onClick={() => setBookingSuccess(null)}>
+          <div
+            role="dialog" aria-modal="true" aria-labelledby="booking-success-title"
+            className="bg-brand-surface rounded-2xl shadow-sm p-6 max-w-sm w-full text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="mx-auto mb-3 w-14 h-14 rounded-full flex items-center justify-center bg-green-50 text-green-700">
+              <IconCircleCheck size={30} />
+            </span>
+            <p id="booking-success-title" className="font-display text-xl font-semibold">Thank you for booking!</p>
+            <p className="text-sm text-brand-ink/70 mt-2">
+              Your session with <span className="font-semibold text-brand-ink">{bookingSuccess.name}</span> is confirmed for
+            </p>
+            <p className="text-sm font-semibold text-brand-ink mt-1">{bookingSuccess.dateLabel}</p>
+            {bookingSuccess.coverage && <p className="text-xs text-brand-ink/50 mt-2">{bookingSuccess.coverage}</p>}
+            {bookingSuccess.note && (
+              <p className="flex items-start gap-1.5 text-left text-xs text-amber-700 bg-amber-50 rounded-xl p-3 mt-3">
+                <IconAlertTriangle size={14} className="shrink-0 mt-px" /> {bookingSuccess.note}
+              </p>
+            )}
+            <p className="text-xs text-brand-ink/50 mt-3">
+              You can view or reschedule it anytime under View Scheduled Sessions. Have a question for them? Tap the message icon on their card.
+            </p>
+            <div className="flex gap-2 mt-5">
+              <button
+                onClick={() => { setBookingSuccess(null); openSessionsModal(); }}
+                className="flex-1 text-sm font-medium py-2.5 rounded-full border border-brand-ink/20 hover:bg-brand-ink/5"
+              >
+                View sessions
+              </button>
+              <button
+                onClick={() => setBookingSuccess(null)}
+                className="flex-1 text-sm font-medium py-2.5 rounded-full text-white hover:opacity-90"
+                style={{ backgroundColor: '#2b4d3f' }}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {activeInquiry && (
         <InquiryWidget

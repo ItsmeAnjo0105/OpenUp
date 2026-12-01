@@ -1,5 +1,7 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import MaintenanceBanner from './components/MaintenanceBanner';
+import PrivacyConsentGate from './components/PrivacyConsentGate';
+import PrivacyPolicy from './pages/PrivacyPolicy';
 import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
@@ -61,10 +63,12 @@ function App() {
   return (
     <>
       <MaintenanceBanner />
+      <PrivacyConsentGate>
       <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/signup" element={<Signup />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicy />} />
       <Route path="/dashboard" element={<Dashboard />} />
       <Route path="/voice-journal" element={<VoiceJournal />} />
       <Route path="/booking" element={<BookCounseling />} />
@@ -122,6 +126,7 @@ function App() {
       <Route path="/community" element={<Community />} />
       <Route path="/notifications" element={<Notifications />} />
       </Routes>
+      </PrivacyConsentGate>
     </>
   );
 }

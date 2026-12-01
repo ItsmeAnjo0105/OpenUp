@@ -100,7 +100,7 @@ function ConsentModal({ role, info, onAgree, onDecline, busy, error }) {
         className="relative bg-white w-full max-w-2xl max-h-[94vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 sm:px-8 pt-5 sm:pt-7">
+        <div className="shrink-0 px-5 sm:px-8 pt-5 sm:pt-7">
           <Logo />
           <h2 id="consent-title" className="font-semibold text-2xl sm:text-[28px] text-brand-ink mt-5">Your Privacy Matters to Us</h2>
           <p className="text-sm sm:text-base text-brand-ink/60 mt-2 leading-relaxed">
@@ -113,8 +113,8 @@ function ConsentModal({ role, info, onAgree, onDecline, busy, error }) {
         </div>
 
         {/* Scrollable policy text */}
-        <div className="relative flex-1 min-h-0">
-          <div ref={bodyRef} onScroll={measure} className="h-full overflow-y-auto px-5 sm:px-8 py-5 space-y-6">
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div ref={bodyRef} onScroll={measure} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-8 py-5 space-y-6">
             {info.outdated && (
               <p className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-2xl p-3">
                 <IconInfoCircle size={17} className="shrink-0 mt-0.5" />
@@ -150,16 +150,16 @@ function ConsentModal({ role, info, onAgree, onDecline, busy, error }) {
         </div>
 
         {/* Fixed footer: consent checkbox and actions */}
-        <div className="px-5 sm:px-8 pt-4 pb-5 sm:pb-7 border-t border-brand-ink/10 bg-white">
+        <div className="relative z-10 shrink-0 px-5 sm:px-8 pt-4 pb-5 sm:pb-6 border-t border-brand-ink/10 bg-white">
           <label className="flex items-start gap-3 cursor-pointer select-none">
             <input
               type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)}
               className="mt-1 w-4.5 h-4.5 shrink-0 accent-brand-primary cursor-pointer"
             />
-            <span className="text-sm sm:text-base font-medium text-brand-ink leading-relaxed">{CONSENT_STATEMENT}</span>
+            <span className="text-sm font-medium text-brand-ink leading-relaxed">{CONSENT_STATEMENT}</span>
           </label>
           {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
-          <div className="flex flex-col gap-3 mt-5">
+          <div className="flex flex-col gap-3 mt-4">
             <button
               type="button" onClick={onAgree} disabled={!checked || busy}
               className="w-full text-base font-semibold py-3.5 rounded-2xl bg-brand-primary text-white hover:bg-brand-primary-dark transition-colors disabled:opacity-50 disabled:cursor-not-allowed"

@@ -4,6 +4,7 @@ import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 function AdminResources() {
@@ -114,10 +115,10 @@ function AdminResources() {
 
   const confirmRemove = (r) => {
     setConfirmDialog({
-      title: 'Are you sure you want to delete this resource?',
-      message: `This permanently deletes "${r.title}" and its file. This cannot be undone.`,
-      confirmLabel: 'Delete permanently',
-      destructive: true,
+      title: 'Delete Resource',
+      message: `This permanently deletes "${r.title}" and its file. To hide it from residents instead, deactivate it.`,
+      question: 'Are you sure you want to permanently delete this resource? This action cannot be undone.',
+      cancelLabel: 'Cancel', confirmLabel: 'Yes, Delete', tone: 'destructive',
       onConfirm: () => remove(r.resource_id),
     });
   };
@@ -206,7 +207,16 @@ function AdminResources() {
               <button onClick={() => setAddOpen(false)} className="text-brand-ink/40 hover:text-brand-ink/70"><IconX size={18} /></button>
             </div>
             {addError && <p className="text-sm text-red-600 mb-3">{addError}</p>}
-            <form onSubmit={submitAdd} className="space-y-3">
+            <form onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Add Wellness Resource',
+              message: 'The resource will be available to residents on the Resources page.',
+              question: 'Are you sure you want to add this resource?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Add Resource', tone: 'neutral',
+              onConfirm: () => submitAdd({ preventDefault() {} }),
+            });
+          }} className="space-y-3">
               <div>
                 <label className="text-xs font-medium text-brand-ink/60 block mb-1">Title</label>
                 <input required value={addForm.title} onChange={(e) => setAddForm({ ...addForm, title: e.target.value })} className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm" />
@@ -243,7 +253,16 @@ function AdminResources() {
               <button onClick={() => setEditTarget(null)} className="text-brand-ink/40 hover:text-brand-ink/70"><IconX size={18} /></button>
             </div>
             {editError && <p className="text-sm text-red-600 mb-3">{editError}</p>}
-            <form onSubmit={saveEdit} className="space-y-3">
+            <form onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Save Resource Changes',
+              message: 'Residents will see the updated resource.',
+              question: 'Are you sure you want to save the changes to this resource?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'neutral',
+              onConfirm: () => saveEdit({ preventDefault() {} }),
+            });
+          }} className="space-y-3">
               <div>
                 <label className="text-xs font-medium text-brand-ink/60 block mb-1">Title</label>
                 <input required value={editForm.title} onChange={(e) => setEditForm({ ...editForm, title: e.target.value })} className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm" />

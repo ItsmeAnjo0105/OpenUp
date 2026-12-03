@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import RegisterFlow from '../components/auth/RegisterFlow';
+import GoogleButton from '../components/auth/GoogleButton';
+import { getGoogleIdToken, googleConfigured } from '../firebase';
 import heroPsychologist from '../assets/hero-psychologist.png';
 import { API_URL, dashboardPathForRole } from '../config';
 
@@ -219,27 +222,15 @@ function TiltCard({ children, className = '' }) {
 // or /login -- same fields, same endpoints, same post-auth behavior as those
 // pages, just rendered inline so "Get Started" never leaves the landing page.
 function InlineAuthCard({ mode, onModeChange, onClose }) {
-  const [barangays, setBarangays] = useState([]);
-  const [barangayError, setBarangayError] = useState('');
-  const [signupForm, setSignupForm] = useState({
-    name: '', email: '', password: '', role: 'resident', barangay_id: '',
-    license_no: '', credentials: '',
-  });
+  // Set when "Continue with Google" finds no account yet: sign-up resumes at
+  // the details step with the verified Google identity.
+  const [googlePending, setGooglePending] = useState(null);
   const [loginForm, setLoginForm] = useState({ email: '', password: '' });
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    fetch(`${API_URL}/barangays`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) setBarangays(data);
-        else setBarangayError('Could not load the barangay list. The server may be starting up. Wait a moment and refresh the page.');
-      })
-      .catch(() => setBarangayError('Could not load the barangay list. The server may be starting up. Wait a moment and refresh the page.'));
-  }, []);
 
   const switchMode = (next) => {
     setError('');
@@ -247,26 +238,30 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
     onModeChange(next);
   };
 
-  const handleSignupChange = (e) => setSignupForm({ ...signupForm, [e.target.name]: e.target.value });
   const handleLoginChange = (e) => setLoginForm({ ...loginForm, [e.target.name]: e.target.value });
 
-  const handleSignup = async (e) => {
-    e.preventDefault();
+  const finishLogin = (data) => {
+    localStorage.setItem('openup_token', data.token);
+    localStorage.setItem('openup_user', JSON.stringify(data.user));
+    navigate(dashboardPathForRole(data.user.role));
+  };
+
+  const handleGoogleLogin = async () => {
     setError('');
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/auth/signup`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(signupForm),
+      const idToken = await getGoogleIdToken();
+      const res = await fetch(`${API_URL}/auth/google`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_token: idToken }),
       });
       const data = await res.json();
-      if (!res.ok) { setError(data.error || 'Something went wrong. Try again.'); setLoading(false); return; }
-      setLoginForm({ email: signupForm.email, password: '' });
-      setNotice('Account created. Log in to continue.');
-      onModeChange('login');
-    } catch {
-      setError('Could not reach the server. Check your connection.');
+      if (!res.ok) { setError(data.error || 'Google sign-in failed.'); return; }
+      if (data.token) { finishLogin(data); return; }
+      // No OpenUp account yet: finish registration (role + barangay) first.
+      setGooglePending({ idToken, email: data.email, name: data.name });
+      onModeChange('signup');
+    } catch (err) {
+      if (!err.cancelled) setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -284,9 +279,7 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || 'Something went wrong. Try again.'); setLoading(false); return; }
-      localStorage.setItem('openup_token', data.token);
-      localStorage.setItem('openup_user', JSON.stringify(data.user));
-      navigate(dashboardPathForRole(data.user.role));
+      finishLogin(data);
     } catch {
       setError('Could not reach the server. Check your connection.');
       setLoading(false);
@@ -297,72 +290,30 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
 
   return (
     <div className="bg-white rounded-2xl shadow-xl p-7 max-w-md">
-      <button onClick={onClose} className="text-xs font-medium text-slate-400 hover:text-slate-600 mb-4 inline-flex items-center gap-1">
-        <SvgIcon name="arrow" className="w-3.5 h-3.5 rotate-180" /> Back
-      </button>
+      {mode !== 'signup' && (
+        <button onClick={onClose} className="text-xs font-medium text-slate-400 hover:text-slate-600 mb-4 inline-flex items-center gap-1">
+          <SvgIcon name="arrow" className="w-3.5 h-3.5 rotate-180" /> Back
+        </button>
+      )}
 
       {mode === 'signup' ? (
         <>
-          <h2 className="font-extrabold text-2xl text-slate-900">Create your account</h2>
-          <p className="text-slate-500 text-sm mt-1 mb-5">Takes less than a minute.</p>
-
-          <form onSubmit={handleSignup} className="space-y-3.5">
-            <div>
-              <label className="text-xs font-semibold text-slate-600 block mb-1">Full name</label>
-              <input name="name" value={signupForm.name} onChange={handleSignupChange} required className={inputClass} />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-600 block mb-1">Email</label>
-              <input type="email" name="email" value={signupForm.email} onChange={handleSignupChange} required className={inputClass} />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-600 block mb-1">Password</label>
-              <input type="password" name="password" value={signupForm.password} onChange={handleSignupChange} required className={inputClass} />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-600 block mb-1">I am a</label>
-              <select name="role" value={signupForm.role} onChange={handleSignupChange} className={inputClass}>
-                <option value="resident">Resident</option>
-                <option value="psychologist">Psychologist</option>
-              </select>
-            </div>
-
-            {signupForm.role === 'psychologist' && (
-              <>
-                <div>
-                  <label className="text-xs font-semibold text-slate-600 block mb-1">PRC license number</label>
-                  <input name="license_no" value={signupForm.license_no} onChange={handleSignupChange} required className={inputClass} />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-slate-600 block mb-1">Credentials</label>
-                  <input name="credentials" value={signupForm.credentials} onChange={handleSignupChange} required placeholder="e.g. PRC Lic. Psychologist" className={inputClass} />
-                </div>
-                <p className="text-xs text-slate-400 -mt-2">
-                  An admin will need to verify your license, and you'll set your session price from
-                  your profile, before you appear to residents.
-                </p>
-              </>
-            )}
-
-            <div>
-              <label className="text-xs font-semibold text-slate-600 block mb-1">Barangay</label>
-              <select name="barangay_id" value={signupForm.barangay_id} onChange={handleSignupChange} required className={inputClass}>
-                <option value="">Select your barangay</option>
-                {barangays.map((b) => <option key={b.barangay_id} value={b.barangay_id}>{b.name}</option>)}
-              </select>
-              {barangayError && <p className="text-red-600 text-xs mt-1">{barangayError}</p>}
-            </div>
-
-            {error && <p className="text-red-600 text-sm">{error}</p>}
-
-            <button type="submit" disabled={loading} className="lp-btn-lift w-full bg-teal-700 text-white py-2.5 rounded-full font-semibold hover:bg-teal-800 transition-colors disabled:opacity-60">
-              {loading ? 'Creating account...' : 'Sign up'}
-            </button>
-          </form>
-
+          <RegisterFlow
+            key={googlePending ? 'google' : 'email'}
+            initialGoogle={googlePending}
+            onBack={() => { setGooglePending(null); onClose(); }}
+            onLoggedIn={finishLogin}
+            onVerified={(email) => {
+              setGooglePending(null);
+              setLoginForm({ email, password: '' });
+              setNotice('Email verified and account created. Log in to continue.');
+              setError('');
+              onModeChange('login');
+            }}
+          />
           <p className="text-sm text-slate-500 mt-5 text-center">
             Already have an account?{' '}
-            <button onClick={() => switchMode('login')} className="text-teal-700 font-semibold">Log in</button>
+            <button onClick={() => { setGooglePending(null); switchMode('login'); }} className="text-teal-700 font-semibold">Log in</button>
           </p>
         </>
       ) : (
@@ -388,6 +339,13 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
               {loading ? 'Logging in...' : 'Log in'}
             </button>
           </form>
+
+          <div className="flex items-center gap-4 my-5">
+            <span className="flex-1 h-px bg-slate-200" />
+            <span className="text-xs font-medium text-slate-400">OR</span>
+            <span className="flex-1 h-px bg-slate-200" />
+          </div>
+          <GoogleButton label="Continue with Google" onClick={handleGoogleLogin} disabled={loading || !googleConfigured} />
 
           <p className="text-sm text-slate-500 mt-5 text-center">
             Don't have an account?{' '}

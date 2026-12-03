@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API_URL, authHeader } from './config';
+import { confirmAction } from './utils/confirm';
 import ConfirmDialog from './components/ConfirmDialog';
 
 function CounselingSession({ bookingId, name, role }) {
@@ -111,9 +112,10 @@ function CounselingSession({ bookingId, name, role }) {
 
   const confirmCancelSession = () => {
     setConfirmDialog({
-      title: 'Are you sure you want to cancel this session?',
-      message: 'Your client will be notified and any credit or payment tied to it will be released.',
-      confirmLabel: 'Cancel session',
+      title: 'Cancel Session',
+      message: 'Your client will be notified and any Care Credit or payment tied to it will be released.',
+      question: 'Are you sure you want to cancel this session?',
+      cancelLabel: 'Keep Session', confirmLabel: 'Yes, Cancel Session', tone: 'warning',
       onConfirm: handleCancel,
     });
   };
@@ -122,13 +124,13 @@ function CounselingSession({ bookingId, name, role }) {
     if (!rescheduleValue) return;
     setActionError('');
     try {
-      const res = await fetch(`${API_URL}/bookings/${bookingId}/psychologist-reschedule`, {
-        method: 'PATCH',
+      const res = await fetch(`${API_URL}/bookings/${bookingId}/propose-reschedule`, {
+        method: 'POST',
         headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ schedule: rescheduleValue }),
+        body: JSON.stringify({ schedule: new Date(rescheduleValue).toISOString(), note: 'Your psychologist proposed a new time for this session.' }),
       });
       const data = await res.json();
-      if (!res.ok) { setActionError(data.error || 'Could not reschedule this session.'); return; }
+      if (!res.ok) { setActionError(data.error || 'Could not propose a new time.'); return; }
       setBooking(data.booking);
       setRescheduling(false);
       setRescheduleValue('');
@@ -161,7 +163,9 @@ function CounselingSession({ bookingId, name, role }) {
 
   const confirmEscalate = () => {
     setConfirmDialog({
-      title: 'Are you sure you want to escalate this to emergency services?',
+      title: 'Escalate to Emergency Review',
+      question: 'Are you sure you want to escalate this session for urgent review?',
+      cancelLabel: 'Go Back', tone: 'warning',
       message: "This raises the session urgently for every admin to review right away. It does not itself contact police, EMS, or a crisis hotline -- if there's immediate danger, please also contact local emergency services directly.",
       confirmLabel: 'Escalate now',
       onConfirm: handleEscalate,
@@ -203,7 +207,14 @@ function CounselingSession({ bookingId, name, role }) {
                   className="border border-brand-ink/15 rounded-lg px-3 py-1.5 text-sm"
                 />
                 <button
-                  onClick={handleReschedule}
+                  onClick={() => confirmAction({
+                    title: 'Propose New Schedule',
+                    message: 'The resident will be asked to accept the new time. Nothing changes until they accept.',
+                    details: [{ label: 'Proposed time', value: rescheduleValue ? new Date(rescheduleValue).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' }) : '' }],
+                    question: 'Are you sure you want to propose this new appointment schedule to the resident?',
+                    cancelLabel: 'Go Back', confirmLabel: 'Yes, Propose New Schedule', tone: 'neutral',
+                    onConfirm: handleReschedule,
+                  })}
                   disabled={!rescheduleValue}
                   className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
                 >
@@ -246,7 +257,13 @@ function CounselingSession({ bookingId, name, role }) {
             />
             <div className="flex items-center gap-3 mt-2">
               <button
-                onClick={saveNotes}
+                onClick={() => confirmAction({
+                  title: 'Save Session Notes',
+                  message: 'These notes are saved to the client\'s confidential record.',
+                  question: 'Are you sure you want to save these session notes?',
+                  cancelLabel: 'Continue Editing', confirmLabel: 'Yes, Save Notes', tone: 'neutral',
+                  onConfirm: saveNotes,
+                })}
                 disabled={notesSaving}
                 className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
               >

@@ -8,6 +8,7 @@ import ConfirmDialog from './ConfirmDialog';
 import DataTable from './DataTable';
 import StatCard from './StatCard';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { avatarColorFor } from '../utils/avatar';
 import { playHover, playClick } from '../utils/sound';
 
@@ -78,10 +79,12 @@ function AdminUserList({ title, subtitle, icon, fixedRole }) {
 
   const confirmDeleteUser = (targetUser) => {
     setConfirmDialog({
-      title: 'Are you sure you want to delete this account?',
-      message: `This permanently deletes ${targetUser.name}'s account and every record tied to it -- bookings, mood history, journal entries, wellness check-ins, messages, everything. This cannot be undone.`,
-      confirmLabel: 'Delete permanently',
-      destructive: true,
+      title: 'Delete Account',
+      message: `This permanently deletes ${targetUser.name}'s account and every record tied to it: bookings, mood history, journal entries, wellness check-ins, messages, everything. To only block access, suspend the account instead.`,
+      details: [{ label: 'User', value: targetUser.name }, { label: 'Email', value: targetUser.email }],
+      question: 'Are you sure you want to permanently delete this account? This action cannot be undone.',
+      requireText: 'DELETE',
+      cancelLabel: 'Cancel', confirmLabel: 'Yes, Delete Permanently', tone: 'destructive',
       onConfirm: () => deleteUser(targetUser),
     });
   };
@@ -345,7 +348,17 @@ function EditUserModal({ user, barangays, onClose, onSaved }) {
 
         {error && <p className="text-sm text-red-600 mb-3">{error}</p>}
 
-        <form onSubmit={submit} className="space-y-3">
+        <form onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Save User Changes',
+              message: 'Changes to this account take effect immediately. Changing the status or role changes what the user can access.',
+              details: [{ label: 'User', value: user.name }, { label: 'Email', value: user.email }],
+              question: 'Are you sure you want to save the changes to this user account?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'warning',
+              onConfirm: () => submit({ preventDefault() {} }),
+            });
+          }} className="space-y-3">
           <div>
             <label className="text-xs font-medium text-brand-ink/60 block mb-1">Name</label>
             <input value={name} onChange={(e) => setName(e.target.value)} className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm" />

@@ -3,6 +3,7 @@ import { IconUserCircle } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 function initials(name) {
@@ -92,7 +93,19 @@ function AdminProfile() {
 
           {success && <p className="text-sm text-brand-primary mb-3">{success}</p>}
 
-          <form onSubmit={save} className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              confirmAction({
+                title: 'Save Profile Changes',
+                message: 'Your admin account details will be updated.',
+                question: 'Are you sure you want to save the changes to your profile?',
+                cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'neutral',
+                onConfirm: () => save({ preventDefault() {} }),
+              });
+            }}
+            className="space-y-4"
+          >
             <div>
               <label className="text-sm font-medium block mb-1">Name</label>
               <input

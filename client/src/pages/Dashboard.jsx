@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BarChart, Bar, XAxis, ResponsiveContainer } from 'recharts';
 import Layout from '../components/Layout';
+import { deriveStatus, STATUS_META } from '../utils/appointmentStatus';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmotionPicker from '../components/EmotionPicker';
 import MoodGate from '../components/MoodGate';
@@ -70,8 +71,6 @@ function Dashboard() {
     loadBarangayName();
   }, [user, navigate]);
 
-  const [payingId, setPayingId] = useState(null);
-  const [payError, setPayError] = useState('');
   const [bookingActionError, setBookingActionError] = useState('');
   const [reschedulingId, setReschedulingId] = useState(null);
   const [rescheduleValue, setRescheduleValue] = useState('');
@@ -97,9 +96,10 @@ function Dashboard() {
 
   const confirmCancelBooking = (bookingId) => {
     setConfirmDialog({
-      title: 'Are you sure you want to cancel this booking?',
-      message: "This can't be undone. Any Care Credit or payment tied to it will be released.",
-      confirmLabel: 'Cancel booking',
+      title: 'Cancel Appointment',
+      message: 'The psychologist will be notified and the time slot will be released. Any Care Credit or payment tied to it will be released.',
+      question: 'Are you sure you want to cancel this appointment?',
+      cancelLabel: 'Keep Appointment', confirmLabel: 'Yes, Cancel Appointment', tone: 'warning',
       onConfirm: () => handleCancelBooking(bookingId),
     });
   };
@@ -129,29 +129,6 @@ function Dashboard() {
     }
   };
 
-  // This build settles payment in-app directly (see POST /payments/:id/simulate)
-  // rather than routing through PayMongo.
-  const handlePay = async (paymentId) => {
-    setPayError('');
-    setPayingId(paymentId);
-    try {
-      const res = await fetch(`${API_URL}/payments/${paymentId}/simulate`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${localStorage.getItem('openup_token')}` },
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setPayError(data.error || 'Could not complete payment.');
-        setPayingId(null);
-        return;
-      }
-      setPayingId(null);
-      loadBookings();
-    } catch {
-      setPayError('Could not reach the server.');
-      setPayingId(null);
-    }
-  };
 
   const handleLogMood = async (emotion) => {
     setSavingMood(true);
@@ -278,7 +255,6 @@ function Dashboard() {
         {bookings.length > 0 && (
           <div className="bg-brand-surface rounded-2xl shadow-sm p-6">
             <p className="font-medium mb-4">Your bookings</p>
-            {payError && <p className="text-sm text-red-600 mb-3">{payError}</p>}
             {bookingActionError && <p className="text-sm text-red-600 mb-3">{bookingActionError}</p>}
             <div className="space-y-3">
               {bookings.map((b) => {
@@ -295,20 +271,17 @@ function Dashboard() {
                         <p className="text-xs text-brand-ink/60 mt-1">
                           {new Date(b.schedule).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })}
                           {' · '}
-                          <span className="capitalize">{b.status}</span>
+                          <span>{STATUS_META[deriveStatus(b)]?.label || b.status}</span>
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
-                        {payment && payment.status === 'pending' && (
-                          <button
-                            onClick={() => handlePay(payment.payment_id)}
-                            disabled={payingId === payment.payment_id}
-                            className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
+                        {payment && payment.status === 'pending' && ['awaiting_payment', 'reschedule_accepted', 'confirmed'].includes(b.status) && (
+                          <Link
+                            to={`/appointments?id=${b.booking_id}`}
+                            className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white"
                           >
-                            {payingId === payment.payment_id
-                              ? 'Paying...'
-                              : `Pay ₱${Number(payment.amount).toLocaleString()}`}
-                          </button>
+                            Pay ₱{Number(payment.amount).toLocaleString()}
+                          </Link>
                         )}
                         {isPaid && (
                           <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-green-100 text-green-700">

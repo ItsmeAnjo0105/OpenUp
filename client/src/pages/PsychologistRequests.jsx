@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { IconCheck, IconX, IconCalendarEvent, IconChevronRight, IconLeaf } from '@tabler/icons-react';
+import { IconCalendarEvent, IconChevronRight, IconLeaf, IconEye } from '@tabler/icons-react';
 import PsychologistLayout from '../components/PsychologistLayout';
 import PsychologistTopBar from '../components/PsychologistTopBar';
-import ConfirmDialog from '../components/ConfirmDialog';
+import AppointmentDetailModal from '../components/calendar/AppointmentDetailModal';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 
@@ -26,7 +26,7 @@ function colorForName(name) {
 function PsychologistRequests() {
   const [requests, setRequests] = useState([]);
   const [error, setError] = useState('');
-  const [confirmDialog, setConfirmDialog] = useState(null);
+  const [selected, setSelected] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
 
   const load = () => {
@@ -40,33 +40,6 @@ function PsychologistRequests() {
   };
 
   useEffect(load, []);
-
-  const act = async (bookingId, action) => {
-    setError('');
-    try {
-      const res = await fetch(`${API_URL}/bookings/${bookingId}/${action}`, {
-        method: 'POST',
-        headers: authHeader(),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Something went wrong.');
-        return;
-      }
-      setRequests((prev) => prev.filter((r) => r.booking_id !== bookingId));
-    } catch {
-      setError('Could not reach the server.');
-    }
-  };
-
-  const confirmDecline = (booking) => {
-    setConfirmDialog({
-      title: 'Are you sure you want to decline this request?',
-      message: `${booking.User?.name || 'This resident'}'s request will be declined and any reserved Care Credit released back to them.`,
-      confirmLabel: 'Decline',
-      onConfirm: () => act(booking.booking_id, 'decline'),
-    });
-  };
 
   return (
     <PsychologistLayout>
@@ -111,19 +84,12 @@ function PsychologistRequests() {
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
-                      onClick={() => { playClick(); act(r.booking_id, 'accept'); }}
+                      onClick={() => { playClick(); setSelected(r); }}
                       onMouseEnter={playHover}
-                      className="interactive interactive-accept flex items-center gap-1 text-xs font-medium px-3.5 py-2 rounded-full text-white"
+                      className="interactive flex items-center gap-1 text-xs font-medium px-3.5 py-2 rounded-full text-white"
                       style={{ backgroundColor: '#2b4d3f' }}
                     >
-                      <IconCheck size={14} /> Accept
-                    </button>
-                    <button
-                      onClick={() => { playClick(); confirmDecline(r); }}
-                      onMouseEnter={playHover}
-                      className="interactive interactive-decline flex items-center gap-1 text-xs font-medium px-3.5 py-2 rounded-full border border-red-300 text-red-600"
-                    >
-                      <IconX size={14} /> Decline
+                      <IconEye size={14} /> Review request
                     </button>
                     <button
                       onClick={() => { playClick(); setExpandedId(isExpanded ? null : r.booking_id); }}
@@ -153,7 +119,13 @@ function PsychologistRequests() {
         </div>
       )}
 
-      <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
+      {selected && (
+        <AppointmentDetailModal
+          booking={selected}
+          onClose={() => setSelected(null)}
+          onChanged={() => { setSelected(null); load(); }}
+        />
+      )}
     </PsychologistLayout>
   );
 }

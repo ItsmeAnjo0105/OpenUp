@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { IconX, IconRefresh, IconHistory } from '@tabler/icons-react';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 import { HISTORY_LABEL } from '../utils/subscriptionStatus';
 
@@ -59,9 +60,35 @@ function BarangaySubscriptionModal({ barangay, plans, onClose, onChanged }) {
     }
   };
 
-  const assignPlan = (planId) => act(`/admin/subscriptions/${barangay.barangay_id}/assign`, { plan_id: planId }, 'assigning');
-  const renew = () => act(`/admin/subscriptions/${barangay.barangay_id}/renew`, {}, 'renewing');
-  const setStatus = (status) => act(`/admin/subscriptions/${barangay.barangay_id}`, { status }, status);
+  const assignPlan = (planId) => {
+    const plan = plans.find((p) => p.plan_id === planId);
+    return confirmAction({
+      title: 'Assign Subscription Plan',
+      message: 'This is a manual override: the plan starts now and does not issue plan Care Credits.',
+      details: [{ label: 'Barangay', value: barangay.barangay_name || barangay.name }, { label: 'Plan', value: plan?.name }],
+      question: 'Are you sure you want to assign this plan to the barangay?',
+      cancelLabel: 'Go Back', confirmLabel: 'Yes, Assign Plan', tone: 'important',
+      onConfirm: () => act(`/admin/subscriptions/${barangay.barangay_id}/assign`, { plan_id: planId }, 'assigning'),
+    });
+  };
+  const renew = () => confirmAction({
+    title: 'Renew Subscription',
+    message: 'This is a manual override that extends the current plan by its validity period.',
+    details: [{ label: 'Barangay', value: barangay.barangay_name || barangay.name }],
+    question: 'Are you sure you want to renew this subscription?',
+    cancelLabel: 'Go Back', confirmLabel: 'Yes, Renew', tone: 'important',
+    onConfirm: () => act(`/admin/subscriptions/${barangay.barangay_id}/renew`, {}, 'renewing'),
+  });
+  const STATUS_WORD = { active: 'Activate', inactive: 'Deactivate', cancelled: 'Cancel', expired: 'Expire' };
+  const setStatus = (status) => confirmAction({
+    title: `${STATUS_WORD[status] || 'Change'} Subscription`,
+    message: status === 'active' ? 'The barangay\'s subscription will be active.' : 'The barangay will lose access to subscription features such as funding Care Credits.',
+    details: [{ label: 'Barangay', value: barangay.barangay_name || barangay.name }, { label: 'New status', value: status }],
+    question: `Are you sure you want to ${(STATUS_WORD[status] || 'change').toLowerCase()} this subscription?`,
+    cancelLabel: 'Go Back', confirmLabel: `Yes, ${STATUS_WORD[status] || 'Change'}`,
+    tone: status === 'active' ? 'important' : status === 'cancelled' ? 'destructive' : 'warning',
+    onConfirm: () => act(`/admin/subscriptions/${barangay.barangay_id}`, { status }, status),
+  });
 
   const fundBudget = async () => {
     if (!fundAmount) return;
@@ -226,7 +253,13 @@ function BarangaySubscriptionModal({ barangay, plans, onClose, onChanged }) {
               className="border border-brand-ink/15 rounded-lg px-3 py-1.5 text-sm w-32"
             />
             <button
-              onClick={() => { playClick(); fundBudget(); }}
+              onClick={() => { playClick(); if (!fundAmount) return; confirmAction({
+                title: 'Fund Barangay Budget',
+                details: [{ label: 'Barangay', value: barangay.barangay_name || barangay.name }, { label: 'Amount', value: `₱${Number(fundAmount).toLocaleString()}` }],
+                question: 'Are you sure you want to add this amount to the barangay\'s Care Credit budget?',
+                cancelLabel: 'Go Back', confirmLabel: 'Yes, Add Funds', tone: 'important',
+                onConfirm: fundBudget,
+              }); }}
               onMouseEnter={playHover}
               disabled={Boolean(busy)}
               className="interactive text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 disabled:opacity-60"
@@ -240,7 +273,13 @@ function BarangaySubscriptionModal({ barangay, plans, onClose, onChanged }) {
               className="border border-brand-ink/15 rounded-lg px-3 py-1.5 text-sm w-36"
             />
             <button
-              onClick={() => { playClick(); issueCredits(); }}
+              onClick={() => { playClick(); if (!creditAmount) return; confirmAction({
+                title: 'Allocate Care Credits',
+                details: [{ label: 'Barangay', value: barangay.barangay_name || barangay.name }, { label: 'Amount', value: `₱${Number(creditAmount).toLocaleString()}` }],
+                question: 'Are you sure you want to allocate these Care Credits?',
+                cancelLabel: 'Go Back', confirmLabel: 'Yes, Allocate', tone: 'important',
+                onConfirm: issueCredits,
+              }); }}
               onMouseEnter={playHover}
               disabled={Boolean(busy)}
               className="interactive text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"

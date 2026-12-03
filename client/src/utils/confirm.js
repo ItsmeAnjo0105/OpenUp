@@ -1,0 +1,37 @@
+// Ask for confirmation from anywhere, without holding dialog state (rendered by ConfirmHost):
+//   await confirmAction({ title, message, confirmLabel, tone, onConfirm, ... })
+// Resolves true once the action has run successfully, false if cancelled.
+let open = null;
+
+export function registerConfirmHost(fn) {
+  open = fn;
+  return () => { if (open === fn) open = null; };
+}
+
+export function confirmAction(dialog) {
+  return new Promise((resolve) => {
+    if (!open) { resolve(false); return; }
+    open({
+      ...dialog,
+      onConfirm: async () => {
+        const r = await dialog.onConfirm?.();
+        if (!(r && typeof r === 'object' && r.error)) resolve(true);
+        return r;
+      },
+      onCancel: () => resolve(false),
+    });
+  });
+}
+
+// Shared "Log out" confirmation used by every sidebar and top bar.
+export function confirmLogout(doLogout) {
+  return confirmAction({
+    title: 'Log Out',
+    message: 'You will need to sign in again to use OpenUp.',
+    question: 'Are you sure you want to log out of your OpenUp account?',
+    cancelLabel: 'Stay Logged In',
+    confirmLabel: 'Yes, Log Out',
+    tone: 'neutral',
+    onConfirm: () => { doLogout(); },
+  });
+}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import { confirmLogout } from '../utils/confirm';
 
 const items = [
   { label: 'LGU Dashboard', path: '/lgu/dashboard', icon: '🏠', color: 'bg-emerald-400/20' },
@@ -168,7 +169,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
           </>
         )}
         <button
-          onClick={() => { playClick(); handleLogout(); }}
+          onClick={() => { playClick(); confirmLogout(handleLogout); }}
           onMouseEnter={playHover}
           className={`interactive-nav w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium text-white/70 hover:bg-white/5 hover:text-white transition-colors ${
             collapsed ? 'justify-center' : ''

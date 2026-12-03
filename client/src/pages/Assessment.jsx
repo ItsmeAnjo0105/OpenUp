@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { API_URL } from '../config';
+import { confirmAction } from '../utils/confirm';
 
 const SCALE = [
   { value: 0, label: 'Never / Not at all' },
@@ -238,7 +239,16 @@ function Assessment() {
     };
 
     const goNext = () => {
-      if (isLast) { handleSubmit(); return; }
+      if (isLast) {
+        confirmAction({
+          title: 'Submit Assessment',
+          message: 'Your answers will be scored and saved to your records. You can take the assessment again later.',
+          question: 'Are you sure you want to submit your answers?',
+          cancelLabel: 'Review Answers', confirmLabel: 'Yes, Submit', tone: 'neutral',
+          onConfirm: handleSubmit,
+        });
+        return;
+      }
       setQIndex(qIndex + 1);
     };
 

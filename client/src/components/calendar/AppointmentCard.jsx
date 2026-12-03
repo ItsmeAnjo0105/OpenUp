@@ -20,6 +20,12 @@ function AppointmentCard({ booking, onClick, compact = false, style }) {
       <div className="flex items-center gap-1 min-w-0">
         <Icon size={compact ? 10 : 12} className="shrink-0" />
         <p className={`font-semibold truncate ${compact ? 'text-[11px]' : 'text-xs'}`}>{name}</p>
+        {status === 'pending' && (
+          <span className="relative ml-auto flex w-2 h-2 shrink-0" title="New request waiting for your review">
+            <span className="absolute inline-flex w-full h-full rounded-full bg-amber-400 opacity-75 animate-ping" />
+            <span className="relative inline-flex w-2 h-2 rounded-full bg-amber-500" />
+          </span>
+        )}
       </div>
       <p className={`truncate opacity-80 ${compact ? 'text-[10px]' : 'text-[11px]'}`}>{formatTimeRange(booking.schedule)}</p>
       {!compact && <p className="text-[11px] font-medium mt-0.5">{meta.label}</p>}

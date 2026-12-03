@@ -13,6 +13,7 @@ import {
   SUBSCRIPTION_STATUS_META, REQUEST_STATUS_META, REQUEST_FILTERS, peso, credits, fmtShortDate,
 } from '../utils/subscriptionStatus';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 const BARANGAY_FILTERS = [
@@ -348,7 +349,16 @@ function AdminSubscriptions() {
                 <IconEdit size={13} /> Edit
               </button>
               <button
-                onClick={() => togglePlanActive(p)}
+                onClick={() => confirmAction({
+                  title: p.is_active ? 'Deactivate Plan' : 'Activate Plan',
+                  message: p.is_active
+                    ? 'Barangays will no longer be able to choose this plan. Existing subscriptions are not affected.'
+                    : 'Barangays will be able to choose this plan again.',
+                  details: [{ label: 'Plan', value: p.name }],
+                  question: p.is_active ? 'Are you sure you want to deactivate this plan?' : 'Are you sure you want to activate this plan?',
+                  cancelLabel: 'Go Back', confirmLabel: p.is_active ? 'Yes, Deactivate' : 'Yes, Activate', tone: p.is_active ? 'warning' : 'important',
+                  onConfirm: () => togglePlanActive(p),
+                })}
                 onMouseEnter={playHover}
                 className="interactive flex-1 text-xs font-medium px-2 py-1.5 rounded-full border border-brand-ink/20"
               >

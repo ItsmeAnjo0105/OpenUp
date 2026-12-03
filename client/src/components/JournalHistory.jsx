@@ -113,10 +113,17 @@ function JournalHistory({ entries, onRefresh }) {
 
   const deleteEntry = (entry) => {
     setConfirmDialog({
-      title: 'Delete this journal entry?',
-      message: "This will permanently delete the recording, transcript, and AI analysis. This action cannot be undone.",
-      confirmLabel: 'Delete',
-      destructive: true,
+      title: 'Delete Journal Entry',
+      message: 'This permanently removes the recording, transcript, and AI analysis from your records. This action cannot be undone.',
+      details: [
+        { label: 'Entry', value: entry.title || 'Untitled entry' },
+        { label: 'Recorded', value: entry.created_at ? new Date(entry.created_at).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' }) : null },
+      ],
+      question: 'Are you sure you want to delete this journal entry?',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Yes, Delete',
+      tone: 'destructive',
+      successMessage: 'Journal entry deleted.',
       onConfirm: async () => {
         const res = await fetch(`${API_URL}/voice-journal/${entry.journal_id}`, {
           method: 'DELETE',
@@ -281,7 +288,17 @@ function JournalHistory({ entries, onRefresh }) {
                     Cancel
                   </button>
                   <button
-                    onClick={saveEdit}
+                    onClick={() => setConfirmDialog({
+                      title: 'Save Changes to Journal Entry',
+                      message: regenerate
+                        ? 'Your edited transcript will be saved and the emotional analysis will be generated again.'
+                        : 'Your edits will replace the current version of this entry.',
+                      question: 'Are you sure you want to save the changes to this journal entry?',
+                      cancelLabel: 'Continue Editing',
+                      confirmLabel: 'Yes, Save Changes',
+                      tone: 'neutral',
+                      onConfirm: saveEdit,
+                    })}
                     disabled={saving}
                     className="interactive flex-1 text-sm font-medium py-2.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
                   >

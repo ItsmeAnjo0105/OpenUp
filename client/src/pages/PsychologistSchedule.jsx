@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { io } from 'socket.io-client';
 import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import PsychologistLayout from '../components/PsychologistLayout';
 import PsychologistTopBar from '../components/PsychologistTopBar';
@@ -68,6 +70,21 @@ function PsychologistSchedule() {
   const [error, setError] = useState('');
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [moreList, setMoreList] = useState(null); // { dateKey, bookings } | null
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // Notification links (?booking=ID) open that appointment directly.
+  useEffect(() => {
+    const id = Number(searchParams.get('booking'));
+    if (!id) return;
+    fetch(`${API_URL}/psychologists/me/bookings`, { headers: authHeader() })
+      .then((res) => res.json())
+      .then((data) => {
+        const b = Array.isArray(data) ? data.find((x) => x.booking_id === id) : null;
+        if (b) { setTab('calendar'); setCurrentDate(new Date(b.schedule)); setSelectedBooking(b); }
+      })
+      .catch(() => {});
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     fetch(`${API_URL}/psychologists/me/availability`, { headers: authHeader() })
@@ -94,6 +111,14 @@ function PsychologistSchedule() {
   };
 
   useEffect(loadBookings, [start.getTime(), end.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Live updates: requests, payments and resident answers re-load the calendar.
+  useEffect(() => {
+    const socket = io(API_URL);
+    socket.emit('join-user-channel', { token: localStorage.getItem('openup_token') });
+    socket.on('booking-updated', loadBookings);
+    return () => socket.disconnect();
+  }, [start.getTime(), end.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const month = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
@@ -209,7 +234,7 @@ function PsychologistSchedule() {
           </div>
 
           <div className="flex items-center gap-4 mb-4 text-[11px] text-brand-ink/50 flex-wrap">
-            {Object.entries(STATUS_META).filter(([k]) => k !== 'declined').map(([key, m]) => (
+            {Object.entries(STATUS_META).filter(([k]) => !['declined', 'reschedule_rejected', 'rescheduled'].includes(k)).map(([key, m]) => (
               <span key={key} className="flex items-center gap-1.5">
                 <span className={`w-2.5 h-2.5 rounded-full ${m.dot}`} /> {m.label}
               </span>

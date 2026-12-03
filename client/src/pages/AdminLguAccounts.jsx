@@ -291,9 +291,12 @@ function AdminLguAccounts() {
 
   const confirmDelete = (row) => {
     setConfirmDialog({
-      title: 'Permanently delete this LGU account?',
-      message: `This permanently deletes ${row.contact_name}'s login for ${row.barangay_name}. This cannot be undone. To only block access, use Deactivate instead.`,
-      confirmLabel: 'Delete permanently',
+      title: 'Delete LGU Account',
+      message: `This permanently deletes ${row.contact_name}'s login for ${row.barangay_name}. To only block access, use Deactivate instead.`,
+      details: [{ label: 'Barangay', value: row.barangay_name }, { label: 'Account', value: row.contact_name }],
+      question: 'Are you sure you want to permanently delete this LGU account? This action cannot be undone.',
+      requireText: 'DELETE',
+      cancelLabel: 'Cancel', confirmLabel: 'Yes, Delete Permanently', tone: 'destructive',
       onConfirm: () => deleteAccount(row),
     });
   };

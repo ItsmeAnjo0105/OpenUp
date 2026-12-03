@@ -11,6 +11,7 @@ import { JournalReflection, JournalRecommendations } from '../components/Journal
 import { API_URL, authHeader } from '../config';
 import { LEVEL_FALLBACK_LABEL } from '../utils/emotions';
 import { emotionMeta } from '../utils/voiceEmotions';
+import { confirmAction } from '../utils/confirm';
 
 function greetingForNow() {
   const h = new Date().getHours();
@@ -605,7 +606,15 @@ function VoiceJournal() {
                 Retry
               </button>
               <button
-                onClick={handleSaveReflection}
+                onClick={() => confirmAction({
+                  title: 'Save Journal Entry',
+                  message: 'Your recording and transcript will be saved to your journal, and you\'ll get an emotional reflection on it.',
+                  question: 'Are you sure you want to save this journal entry?',
+                  cancelLabel: 'Continue Editing',
+                  confirmLabel: 'Yes, Save Entry',
+                  tone: 'neutral',
+                  onConfirm: handleSaveReflection,
+                })}
                 disabled={saving || transcriptMissing}
                 className="flex-1 text-white py-2.5 rounded-full font-medium transition-colors disabled:opacity-60"
                 style={{ backgroundColor: '#2b4d3f' }}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import ConfirmDialog from './ConfirmDialog';
 import { formatHour12 } from '../utils/time';
 
@@ -246,7 +247,16 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
               )}
             </div>
 
-            <form onSubmit={addOverrideWindow} className="flex flex-wrap items-end gap-2 mb-4">
+            <form onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Set Custom Hours for This Date',
+              message: 'Residents will only be able to book the hours you set for this date, instead of your weekly schedule.',
+              question: 'Are you sure you want to set custom hours for this date?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Hours', tone: 'neutral',
+              onConfirm: () => addOverrideWindow({ preventDefault() {} }),
+            });
+          }} className="flex flex-wrap items-end gap-2 mb-4">
               <div>
                 <label className="text-xs text-brand-ink/50 block mb-1">From</label>
                 <select

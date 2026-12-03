@@ -176,10 +176,12 @@ function CrisisCompanion() {
 
   const deleteConversation = (conversation) => {
     setConfirmDialog({
-      title: 'Delete this conversation?',
-      message: `"${conversation.title}" will be permanently deleted. This can't be undone.`,
-      confirmLabel: 'Delete',
-      destructive: true,
+      title: 'Delete Conversation',
+      message: 'All messages in this conversation will be permanently removed.',
+      details: [{ label: 'Conversation', value: conversation.title }],
+      question: 'Are you sure you want to permanently delete this conversation? This action cannot be undone.',
+      cancelLabel: 'Cancel', confirmLabel: 'Yes, Delete', tone: 'destructive',
+      successMessage: 'Conversation deleted.',
       onConfirm: async () => {
         const res = await fetch(`${API_URL}/crisis-companion/conversations/${conversation.conversation_id}`, {
           method: 'DELETE',

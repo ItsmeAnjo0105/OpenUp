@@ -4,6 +4,7 @@ import Layout from '../components/Layout';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 
 function Profile() {
   const [account, setAccount] = useState(null);
@@ -124,9 +125,12 @@ function Profile() {
 
   const confirmRemoveContact = (contactId, name) => {
     setConfirmDialog({
-      title: `Are you sure you want to remove ${name}?`,
+      title: 'Remove Trusted Contact',
       message: "You won't be able to alert them from the AI Crisis Companion anymore.",
-      confirmLabel: 'Remove',
+      details: [{ label: 'Contact', value: name }],
+      question: `Are you sure you want to remove ${name} from your trusted contacts?`,
+      cancelLabel: 'Cancel', confirmLabel: 'Yes, Remove', tone: 'destructive',
+      successMessage: 'Trusted contact removed.',
       onConfirm: () => removeContact(contactId),
     });
   };
@@ -145,7 +149,35 @@ function Profile() {
           {accountSuccess && <p className="text-sm text-brand-primary mb-3">{accountSuccess}</p>}
 
           {account && (
-            <form onSubmit={saveAccount} className="space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const stored = JSON.parse(localStorage.getItem('openup_user') || '{}');
+                const emailChanged = form.email.trim().toLowerCase() !== String(stored.email || '').toLowerCase();
+                const pwChanged = Boolean(form.new_password);
+                confirmAction({
+                  title: pwChanged ? 'Change Password' : emailChanged ? 'Change Email Address' : 'Save Profile Changes',
+                  message: pwChanged
+                    ? 'You will use the new password the next time you log in.'
+                    : emailChanged
+                      ? 'You will log in with the new email address from now on.'
+                      : 'Your account details will be updated.',
+                  details: [
+                    { label: 'Name', value: form.name },
+                    { label: 'Email', value: form.email },
+                    pwChanged ? { label: 'Password', value: 'Will be changed' } : null,
+                  ].filter(Boolean),
+                  question: pwChanged
+                    ? 'Are you sure you want to change your password?'
+                    : emailChanged
+                      ? 'Are you sure you want to change your email address?'
+                      : 'Are you sure you want to save the changes to your profile?',
+                  cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'neutral',
+                  onConfirm: () => saveAccount({ preventDefault() {} }),
+                });
+              }}
+              className="space-y-4"
+            >
               <div>
                 <label className="text-sm font-medium block mb-1">Name</label>
                 <input
@@ -255,7 +287,19 @@ function Profile() {
             </div>
           )}
 
-          <form onSubmit={addContact} className="grid grid-cols-2 gap-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              confirmAction({
+                title: 'Add Trusted Contact',
+                message: 'This person can be alerted from the AI Crisis Companion if you ever need support.',
+                question: 'Are you sure you want to add this trusted contact?',
+                cancelLabel: 'Go Back', confirmLabel: 'Yes, Add Contact', tone: 'neutral',
+                onConfirm: () => addContact({ preventDefault() {} }),
+              });
+            }}
+            className="grid grid-cols-2 gap-3"
+          >
             <input
               placeholder="Name" value={contactForm.name}
               onChange={(e) => setContactForm({ ...contactForm, name: e.target.value })}

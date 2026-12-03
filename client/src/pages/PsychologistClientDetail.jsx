@@ -12,6 +12,7 @@ import {
 import PsychologistLayout from '../components/PsychologistLayout';
 import PsychologistTopBar from '../components/PsychologistTopBar';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 const AVATAR_COLORS = [
@@ -360,7 +361,16 @@ function PsychologistClientDetail() {
                     {noteStatus === 'error' && <span className="text-red-600">Could not save.</span>}
                   </span>
                   <button
-                    onClick={() => { playClick(); saveNote(); }}
+                    onClick={() => {
+                      playClick();
+                      confirmAction({
+                        title: 'Save Session Note',
+                        message: 'This note is saved to the client\'s confidential record and is visible only to you.',
+                        question: 'Are you sure you want to save this session note?',
+                        cancelLabel: 'Continue Editing', confirmLabel: 'Yes, Save Note', tone: 'neutral',
+                        onConfirm: saveNote,
+                      });
+                    }}
                     onMouseEnter={playHover}
                     disabled={noteStatus === 'saving'}
                     className="interactive text-xs font-medium px-3.5 py-1.5 rounded-full text-white disabled:opacity-40"

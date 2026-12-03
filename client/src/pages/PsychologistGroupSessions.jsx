@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import PsychologistLayout from '../components/PsychologistLayout';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 
 function PsychologistGroupSessions() {
   const [sessions, setSessions] = useState([]);
@@ -115,7 +116,19 @@ function PsychologistGroupSessions() {
 
       <div className="bg-brand-surface rounded-2xl shadow-sm p-6 mb-6">
         <h2 className="font-medium mb-4">Schedule a session</h2>
-        <form onSubmit={createSession} className="flex flex-wrap items-end gap-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Schedule Group Session',
+              message: 'The session will be listed for residents to join.',
+              question: 'Are you sure you want to schedule this group session?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Schedule Session', tone: 'important',
+              onConfirm: () => createSession({ preventDefault() {} }),
+            });
+          }}
+          className="flex flex-wrap items-end gap-3"
+        >
           <div className="flex-1 min-w-40">
             <label className="text-xs text-brand-ink/50 block mb-1">Topic</label>
             <input
@@ -190,14 +203,27 @@ function PsychologistGroupSessions() {
                       Reschedule
                     </button>
                     <button
-                      onClick={() => handleComplete(s.group_session_id)}
+                      onClick={() => confirmAction({
+                        title: 'Mark Group Session as Completed',
+                        details: [{ label: 'Topic', value: s.topic }],
+                        question: 'Are you sure this group session took place and should be marked as completed?',
+                        cancelLabel: 'Go Back', confirmLabel: 'Yes, Mark as Completed', tone: 'important',
+                        onConfirm: () => handleComplete(s.group_session_id),
+                      })}
                       disabled={actingId === s.group_session_id}
                       className="text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 disabled:opacity-50"
                     >
                       Mark completed
                     </button>
                     <button
-                      onClick={() => handleCancel(s.group_session_id)}
+                      onClick={() => confirmAction({
+                        title: 'Cancel Group Session',
+                        message: 'Residents who joined will no longer be able to attend.',
+                        details: [{ label: 'Topic', value: s.topic }],
+                        question: 'Are you sure you want to cancel this group session?',
+                        cancelLabel: 'Keep Session', confirmLabel: 'Yes, Cancel Session', tone: 'warning',
+                        onConfirm: () => handleCancel(s.group_session_id),
+                      })}
                       disabled={actingId === s.group_session_id}
                       className="text-xs font-medium px-3 py-1.5 rounded-full border border-red-300 text-red-600 disabled:opacity-50"
                     >
@@ -215,7 +241,14 @@ function PsychologistGroupSessions() {
                       className="border border-brand-ink/15 rounded-lg px-3 py-1.5 text-sm"
                     />
                     <button
-                      onClick={() => handleReschedule(s.group_session_id)}
+                      onClick={() => confirmAction({
+                        title: 'Reschedule Group Session',
+                        message: 'Residents who joined will see the new time.',
+                        details: [{ label: 'Topic', value: s.topic }],
+                        question: 'Are you sure you want to move this group session to the new time?',
+                        cancelLabel: 'Go Back', confirmLabel: 'Yes, Reschedule', tone: 'neutral',
+                        onConfirm: () => handleReschedule(s.group_session_id),
+                      })}
                       disabled={!rescheduleValue || actingId === s.group_session_id}
                       className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
                     >

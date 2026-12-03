@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 
 function GroupSessions() {
   const [sessions, setSessions] = useState([]);
@@ -62,7 +63,18 @@ function GroupSessions() {
                     </p>
                   </div>
                   <button
-                    onClick={() => handleJoin(s.group_session_id)}
+                    onClick={() => confirmAction({
+                      title: 'Join Group Session',
+                      message: 'You will be added to this group session and can enter the room when it starts.',
+                      details: [
+                        { label: 'Topic', value: s.topic },
+                        { label: 'Psychologist', value: s.Psychologist?.User?.name },
+                        { label: 'Schedule', value: new Date(s.schedule).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' }) },
+                      ],
+                      question: 'Are you sure you want to join this group session?',
+                      cancelLabel: 'Go Back', confirmLabel: 'Yes, Join Session', tone: 'important',
+                      onConfirm: () => handleJoin(s.group_session_id),
+                    })}
                     disabled={isFull || joiningId === s.group_session_id}
                     className="bg-brand-primary text-white px-5 py-2 rounded-full text-sm font-medium hover:bg-brand-primary-dark disabled:opacity-50 disabled:hover:bg-brand-primary"
                   >

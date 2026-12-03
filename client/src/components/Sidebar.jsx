@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import { confirmLogout } from '../utils/confirm';
 
 const modules = [
   { label: 'Dashboard', path: '/dashboard', icon: '🏠', color: 'bg-emerald-400/20', enabled: true },
   { label: 'AI Crisis Companion', path: '/crisis-companion', icon: '❤️', color: 'bg-rose-400/20', enabled: true, badge: 'New' },
   { label: 'Messages', path: '/messages', icon: '💬', color: 'bg-violet-400/20', enabled: true },
   { label: 'Book Counseling', path: '/booking', icon: '📅', color: 'bg-sky-400/20', enabled: true },
+  { label: 'My Appointments', path: '/appointments', icon: '🗓️', color: 'bg-emerald-400/20', enabled: true },
   { label: 'Group Sessions', path: '/group-counseling', icon: '👥', color: 'bg-indigo-400/20', enabled: true },
   { label: 'Mood Tracker', path: '/mood-tracker', icon: '📈', color: 'bg-teal-400/20', enabled: true },
   { label: 'Mental Health Assessment', path: '/assessment', icon: '📝', color: 'bg-amber-400/20', enabled: true },
@@ -203,7 +205,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
           )
         )}
         <button
-          onClick={() => { playClick(); handleLogout(); }}
+          onClick={() => { playClick(); confirmLogout(handleLogout); }}
           onMouseEnter={playHover}
           className={`interactive-nav w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium text-white/70 hover:bg-white/5 hover:text-white transition-colors ${
             collapsed ? 'justify-center' : ''

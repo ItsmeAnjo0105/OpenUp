@@ -12,6 +12,7 @@
   "dependencies": {
     "@tabler/icons-react": "^3.45.0",
     "@tailwindcss/vite": "^4.3.3",
+    "firebase": "11.10.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-router-dom": "^7.18.1",

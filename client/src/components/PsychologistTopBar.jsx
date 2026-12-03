@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { IconCalendarEvent, IconBell, IconChevronDown, IconLogout, IconUserCircle } from '@tabler/icons-react';
 import { API_URL, authHeader, getStoredUser } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import { confirmLogout } from '../utils/confirm';
 
 // The bell + account dropdown shared across every psychologist page's header;
 // the clock is Dashboard-only (showClock), since other pages' mockups don't
@@ -82,7 +83,7 @@ function PsychologistTopBar({ showClock = false }) {
                 <IconUserCircle size={15} /> Profile
               </Link>
               <button
-                onClick={() => { playClick(); handleLogout(); }}
+                onClick={() => { playClick(); confirmLogout(handleLogout); }}
                 onMouseEnter={playHover}
                 className="interactive-nav w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50"
               >

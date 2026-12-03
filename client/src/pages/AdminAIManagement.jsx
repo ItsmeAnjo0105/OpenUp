@@ -4,6 +4,7 @@ import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 function AdminAIManagement() {
@@ -123,7 +124,16 @@ function AdminAIManagement() {
 
         {ruleError && <p className="text-sm text-red-600 mb-3">{ruleError}</p>}
 
-        <form onSubmit={addRule} className="flex gap-2 mb-4">
+        <form onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Add Escalation Keyword',
+              message: 'Messages containing this keyword will be flagged for crisis follow-up.',
+              question: 'Are you sure you want to add this escalation rule?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Add Rule', tone: 'neutral',
+              onConfirm: () => addRule({ preventDefault() {} }),
+            });
+          }} className="flex gap-2 mb-4">
           <input
             value={newPhrase}
             onChange={(e) => setNewPhrase(e.target.value)}
@@ -166,7 +176,16 @@ function AdminAIManagement() {
 
         {contactError && <p className="text-sm text-red-600 mb-3">{contactError}</p>}
 
-        <form onSubmit={addContact} className="flex flex-wrap gap-2 mb-4">
+        <form onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Add Emergency Contact',
+              message: 'This hotline will be shown to residents in crisis. Make sure the number is correct.',
+              question: 'Are you sure you want to add this emergency contact?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Add Contact', tone: 'important',
+              onConfirm: () => addContact({ preventDefault() {} }),
+            });
+          }} className="flex flex-wrap gap-2 mb-4">
           <input
             value={contactForm.name}
             onChange={(e) => setContactForm({ ...contactForm, name: e.target.value })}

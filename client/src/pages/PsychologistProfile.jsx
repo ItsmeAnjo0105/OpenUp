@@ -5,6 +5,7 @@ import {
 import PsychologistLayout from '../components/PsychologistLayout';
 import CredentialsSection from '../components/verification/CredentialsSection';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { displayStatus, CONSULTATION_TYPE_LABEL, SESSION_DURATIONS } from '../utils/verificationStatus';
 
@@ -211,7 +212,19 @@ function PsychologistProfile() {
 
       {profile && (
         <div className="max-w-3xl mt-6 space-y-6">
-          <form onSubmit={save} className="space-y-6">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              confirmAction({
+                title: 'Save Profile Changes',
+                message: 'Your public profile will be updated. Residents see these details when they choose a psychologist.',
+                question: 'Are you sure you want to save the changes to your profile?',
+                cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'neutral',
+                onConfirm: () => save({ preventDefault() {} }),
+              });
+            }}
+            className="space-y-6"
+          >
             {/* 1. Profile information */}
             <section className="bg-brand-surface rounded-2xl shadow-sm p-6">
               <SectionTitle icon={IconUser} title="Profile Information" />
@@ -233,7 +246,19 @@ function PsychologistProfile() {
                   >
                     <IconCamera size={14} />
                   </button>
-                  <input ref={fileInputRef} type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
+                  <input ref={fileInputRef} type="file" accept="image/*" onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    confirmAction({
+                      title: 'Upload Profile Picture',
+                      message: 'This photo will replace your current profile picture and be shown to residents.',
+                      details: [{ label: 'File', value: file.name }, { label: 'Size', value: Math.max(1, Math.round(file.size / 1024)) + ' KB' }],
+                      question: 'Are you sure you want to use this photo as your profile picture?',
+                      cancelLabel: 'Cancel', confirmLabel: 'Yes, Upload Photo', tone: 'neutral',
+                      onConfirm: () => handlePhotoChange({ target: { files: [file], value: '' } }),
+                    });
+                  }} className="hidden" />
                 </div>
                 <div className="min-w-0">
                   <p className="font-display text-lg font-semibold truncate">{profile.name}</p>
@@ -244,7 +269,19 @@ function PsychologistProfile() {
                   <div className="flex gap-3 mt-1">
                     {photoUploading && <span className="text-xs text-brand-ink/50">Uploading…</span>}
                     {profile.profile_photo_url && !photoUploading && (
-                      <button type="button" onClick={handleRemovePhoto} className="text-xs text-brand-ink/50 hover:text-red-600">Remove photo</button>
+                      <button
+                        type="button"
+                        onClick={() => confirmAction({
+                          title: 'Remove Profile Picture',
+                          message: 'Residents will see your initials instead of a photo.',
+                          question: 'Are you sure you want to remove your profile picture?',
+                          cancelLabel: 'Cancel', confirmLabel: 'Yes, Remove Photo', tone: 'destructive',
+                          onConfirm: handleRemovePhoto,
+                        })}
+                        className="text-xs text-brand-ink/50 hover:text-red-600"
+                      >
+                        Remove photo
+                      </button>
                     )}
                   </div>
                 </div>

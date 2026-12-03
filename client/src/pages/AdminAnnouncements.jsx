@@ -3,6 +3,7 @@ import { IconSpeakerphone } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 function AdminAnnouncements() {
@@ -42,7 +43,20 @@ function AdminAnnouncements() {
       <div className="bg-brand-surface rounded-2xl shadow-sm p-6 mt-6 max-w-xl">
         {status && <p className="text-sm text-brand-primary mb-3">{status}</p>}
 
-        <form onSubmit={postAnnouncement} className="space-y-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: 'Send Announcement',
+              message: 'Every user on the platform will receive this as a notification. It cannot be unsent.',
+              details: [{ label: 'Title', value: announcement.title }],
+              question: 'Are you sure you want to send this announcement to all users?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Send to Everyone', tone: 'important',
+              onConfirm: () => postAnnouncement({ preventDefault() {} }),
+            });
+          }}
+          className="space-y-3"
+        >
           <input
             placeholder="Title" value={announcement.title}
             onChange={(e) => setAnnouncement({ ...announcement, title: e.target.value })}

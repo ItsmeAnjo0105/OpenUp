@@ -1,4 +1,5 @@
 import { EMOTIONS } from '../utils/emotions';
+import { confirmAction } from '../utils/confirm';
 
 // A wrapped grid of emotion pills. `variant` controls color: "dark" for use on
 // a brand-primary card background, "light" for use on a plain surface.
@@ -20,7 +21,15 @@ function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark' }) {
             key={e.label}
             type="button"
             disabled={disabled}
-            onClick={() => onPick(e)}
+            onClick={() => confirmAction({
+              title: 'Save Mood Check-in',
+              message: `You're checking in as feeling "${e.label}" ${e.emoji} for today. You can change it later today if you need to.`,
+              question: 'Are you sure you want to save this mood check-in?',
+              cancelLabel: 'Choose Again',
+              confirmLabel: 'Yes, Save Mood',
+              tone: 'neutral',
+              onConfirm: () => onPick(e),
+            })}
             className={`group ${base} ${variant === 'dark' ? dark : light}`}
           >
             <span

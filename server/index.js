@@ -128,12 +128,12 @@ app.use((req, res, next) => {
 // tells open pages to re-read, so it can never disagree with the database.
 const BOOKING_MUTATION_ROUTES = [
   { method: 'POST', re: /^\/bookings\/?$/, kind: 'create' },
-  { method: 'POST', re: /^\/bookings\/(\d+)\/(accept|decline|cancel|psychologist-cancel)$/, kind: 'booking' },
+  { method: 'POST', re: /^\/bookings\/(\d+)\/(accept|decline|cancel|psychologist-cancel|propose-reschedule|reschedule-response|pay-with-credit)$/, kind: 'booking' },
   { method: 'PATCH', re: /^\/bookings\/(\d+)\/(reschedule|psychologist-reschedule)$/, kind: 'booking' },
   { method: 'POST', re: /^\/admin\/bookings\/(\d+)\/(cancel|reassign)$/, kind: 'booking' },
   { method: 'POST', re: /^\/bookings\/(\d+)\/complete$/, kind: 'booking' },
-  { method: 'POST', re: /^\/payments\/(\d+)\/simulate$/, kind: 'payment' },
   { method: 'GET', re: /^\/payments\/(\d+)\/sync$/, kind: 'payment' },
+  { method: 'POST', re: /^\/payments\/(\d+)\/demo-pay$/, kind: 'payment' },
 ];
 
 async function emitBookingUpdated({ bookingId, paymentId, residentId, psychologistId }) {
@@ -161,7 +161,7 @@ async function emitBookingUpdated({ bookingId, paymentId, residentId, psychologi
 // db/booking_completed_at.sql) is final: it can't be moved or cancelled after
 // the fact by the resident, the psychologist, or an admin.
 const COMPLETED_LOCKED_ROUTES = [
-  { method: 'POST', re: /^\/bookings\/(\d+)\/(cancel|psychologist-cancel)$/ },
+  { method: 'POST', re: /^\/bookings\/(\d+)\/(cancel|psychologist-cancel|propose-reschedule)$/ },
   { method: 'PATCH', re: /^\/bookings\/(\d+)\/(reschedule|psychologist-reschedule)$/ },
   { method: 'POST', re: /^\/admin\/bookings\/(\d+)\/(cancel|reassign)$/ },
 ];
@@ -416,6 +416,14 @@ app.post('/payments/:id/checkout', requireAuth, requireRole('resident'), async (
   const payment = await getPaymentIfOwned(req.params.id, req.user);
   if (!payment) return res.status(404).json({ error: 'Payment not found' });
   if (payment.status !== 'pending') return res.status(409).json({ error: 'This payment is not pending' });
+  if (!process.env.PAYMONGO_SECRET_KEY) return res.status(503).json({ error: 'Online payment is not set up yet. Please use a Care Credit or contact the administrator.' });
+  const { data: appt } = await supabase.from('Booking').select('status, payment_due_at, schedule').eq('booking_id', payment.booking_id).single();
+  if (!appt || !['awaiting_payment', 'reschedule_accepted', 'confirmed'].includes(appt.status)) {
+    return res.status(409).json({ error: 'This appointment is not waiting for payment' });
+  }
+  if (appt.payment_due_at && new Date(appt.payment_due_at) < new Date()) {
+    return res.status(410).json({ error: 'The payment deadline for this appointment has passed' });
+  }
 
   try {
     const session = await paymongoRequest('POST', '/checkout_sessions', {
@@ -428,7 +436,7 @@ app.post('/payments/:id/checkout', requireAuth, requireRole('resident'), async (
             {
               currency: 'PHP',
               amount: Math.round(Number(payment.amount) * 100), // PayMongo uses centavos
-              name: 'OpenUp counseling session',
+              name: `OpenUp counseling session — ${fmtDate(appt.schedule)}, ${fmtTime(appt.schedule)}`,
               quantity: 1,
             },
           ],
@@ -450,28 +458,33 @@ app.post('/payments/:id/checkout', requireAuth, requireRole('resident'), async (
   }
 });
 
-// POST /payments/:id/simulate — dev-only stand-in for real checkout, for
-// testing the booking flow end-to-end when PAYMONGO_SECRET_KEY isn't
-// configured. Locks itself out the moment real payment processing IS
-// configured, so this can never be used to dodge an actual charge in an
-// environment where payments are real.
-app.post('/payments/:id/simulate', requireAuth, requireRole('resident'), async (req, res) => {
-  if (process.env.PAYMONGO_SECRET_KEY) {
-    return res.status(403).json({ error: 'Simulated payment is not available when real payment processing is configured.' });
-  }
+// Demo payment mode, for presentations before PayMongo is set up. ON only when
+// DEMO_PAYMENTS=true AND no PayMongo key is configured, so it can never stand in
+// for a real charge. Payments made this way are recorded with payment_method
+// 'demo' (never 'paymongo') and the app labels them "demo payment".
+const demoPaymentsEnabled = () => process.env.DEMO_PAYMENTS === 'true' && !process.env.PAYMONGO_SECRET_KEY;
+const paymentMode = () => (process.env.PAYMONGO_SECRET_KEY ? 'paymongo' : demoPaymentsEnabled() ? 'demo' : 'none');
 
+// POST /payments/:id/demo-pay -- confirms an accepted appointment without
+// charging anything. Same rules as a real payment: only the resident who owns
+// it, only while it is awaiting payment and before the deadline, only once.
+app.post('/payments/:id/demo-pay', requireAuth, requireRole('resident'), async (req, res) => {
+  if (!demoPaymentsEnabled()) return res.status(403).json({ error: 'Demo payments are not enabled.' });
   const payment = await getPaymentIfOwned(req.params.id, req.user);
   if (!payment) return res.status(404).json({ error: 'Payment not found' });
   if (payment.status !== 'pending') return res.status(409).json({ error: 'This payment is not pending' });
-
-  const { data, error } = await supabase
-    .from('Payment')
-    .update({ status: 'paid' })
-    .eq('payment_id', payment.payment_id)
-    .select();
-
+  const { data: appt } = await supabase.from('Booking').select('status, payment_due_at').eq('booking_id', payment.booking_id).single();
+  if (!appt || !['awaiting_payment', 'reschedule_accepted'].includes(appt.status)) {
+    return res.status(409).json({ error: 'This appointment is not waiting for payment' });
+  }
+  if (appt.payment_due_at && new Date(appt.payment_due_at) < new Date()) {
+    return res.status(410).json({ error: 'The payment deadline for this appointment has passed' });
+  }
+  const { data, error } = await supabase.rpc('confirm_appointment_payment', { p_payment_id: Number(payment.payment_id), p_paymongo_payment_id: null });
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
+  await supabase.from('Payment').update({ payment_method: 'demo' }).eq('payment_id', payment.payment_id);
+  if (data.newly_confirmed) await notifyAppointmentConfirmed(payment.booking_id);
+  res.json({ status: 'paid', receipt_no: data.payment.receipt_no, booking_id: payment.booking_id, demo: true });
 });
 
 // GET /payments/:id/sync — call after the resident returns from PayMongo's checkout
@@ -482,24 +495,13 @@ app.get('/payments/:id/sync', requireAuth, async (req, res) => {
   if (!payment) return res.status(404).json({ error: 'Payment not found' });
 
   if (payment.status !== 'pending' || !payment.paymongo_checkout_session_id) {
-    return res.json({ status: payment.status });
+    return res.json({ status: payment.status, receipt_no: payment.receipt_no || null, booking_id: payment.booking_id });
   }
 
   try {
-    const session = await paymongoRequest('GET', `/checkout_sessions/${payment.paymongo_checkout_session_id}`);
-    const paid = (session.data.attributes.payments || []).some((p) => p.attributes.status === 'paid');
-
-    if (paid) {
-      const { data, error } = await supabase
-        .from('Payment')
-        .update({ status: 'paid' })
-        .eq('payment_id', payment.payment_id)
-        .select();
-      if (error) return res.status(500).json({ error: error.message });
-      return res.json({ status: data[0].status });
-    }
-
-    res.json({ status: payment.status });
+    const r = await syncPaymongoPayment(payment.payment_id, payment.paymongo_checkout_session_id);
+    if (r.paid) return res.json({ status: 'paid', receipt_no: r.payment.receipt_no, booking_id: payment.booking_id, booking_status: r.booking.status });
+    res.json({ status: payment.status, booking_id: payment.booking_id });
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
@@ -508,7 +510,7 @@ app.get('/payments/:id/sync', requireAuth, async (req, res) => {
 app.get('/psychologists', async (req, res) => {
   const { data, error } = await supabase
     .from('Psychologist')
-    .select('psychologist_id, license_no, is_verified, credentials, specialties, rating, session_price, profile_photo_url, years_experience, bio, User(name)')
+    .select('psychologist_id, license_no, is_verified, credentials, specialties, rating, session_price, profile_photo_url, years_experience, bio, consultation_types, User(name)')
     .eq('is_verified', true)
     // session_price is set on the psychologist's own profile, not at signup --
     // a verified psychologist who hasn't set one yet isn't ready to be booked,
@@ -1416,13 +1418,25 @@ app.get('/psychologists/:id/availability', async (req, res) => {
   if (!month || !/^\d{4}-\d{2}$/.test(month)) {
     return res.status(400).json({ error: 'month must be in YYYY-MM format' });
   }
+  try {
+    res.json(await computeMonthAvailability(req.params.id, month, Number(req.query.exclude_booking) || null));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Free hour slots per date for a psychologist's month (Asia/Manila), after
+// removing past hours, held appointments and times proposed to residents.
+// ignoreBookingId lets a booking being rescheduled not block itself.
+async function computeMonthAvailability(psychologistId, month, ignoreBookingId) {
+  const fail = (e) => { throw new Error(e.message); };
 
   const { data: windows, error: windowsError } = await supabase
     .from('Psychologist_Availability')
     .select('day_of_week, start_time, end_time')
-    .eq('psychologist_id', req.params.id);
+    .eq('psychologist_id', psychologistId);
 
-  if (windowsError) return res.status(500).json({ error: windowsError.message });
+  if (windowsError) fail(windowsError);
 
   const [year, monthNum] = month.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
@@ -1431,23 +1445,26 @@ app.get('/psychologists/:id/availability', async (req, res) => {
   const { data: overrides, error: overridesError } = await supabase
     .from('Psychologist_Date_Override')
     .select('date, is_closed, start_time, end_time')
-    .eq('psychologist_id', req.params.id)
+    .eq('psychologist_id', psychologistId)
     .gte('date', `${month}-01`)
     .lte('date', `${month}-${lastDay}`);
 
-  if (overridesError) return res.status(500).json({ error: overridesError.message });
+  if (overridesError) fail(overridesError);
 
   const { data: bookings, error: bookingsError } = await supabase
     .from('Booking')
-    .select('schedule')
-    .eq('psychologist_id', req.params.id)
-    .not('status', 'in', '(cancelled,declined)')
-    .gte('schedule', phLocalInstant(`${month}-01`, 0).toISOString())
-    .lte('schedule', phLocalInstant(`${month}-${lastDay}`, 23).toISOString());
+    .select('booking_id, schedule, status, proposed_schedule')
+    .eq('psychologist_id', psychologistId)
+    .not('status', 'in', '(cancelled,declined,reschedule_rejected)');
 
-  if (bookingsError) return res.status(500).json({ error: bookingsError.message });
+  if (bookingsError) fail(bookingsError);
 
-  const takenInstants = new Set(bookings.map((b) => new Date(b.schedule).getTime()));
+  const takenInstants = new Set();
+  for (const b of bookings) {
+    if (ignoreBookingId && b.booking_id === ignoreBookingId) continue;
+    takenInstants.add(new Date(b.schedule).getTime());
+    if (b.status === 'reschedule_proposed' && b.proposed_schedule) takenInstants.add(new Date(b.proposed_schedule).getTime());
+  }
 
   const windowsByDay = {};
   for (const w of windows) {
@@ -1500,8 +1517,8 @@ app.get('/psychologists/:id/availability', async (req, res) => {
     result[dateStr] = { available: slots.length > 0, slots, all_slots: allSlots, customized: !!dateOverrides };
   }
 
-  res.json(result);
-});
+  return result;
+}
 
 // A resident only counts as this psychologist's client once they've actually
 // had a booking together that wasn't cancelled/declined -- matches the same
@@ -4460,66 +4477,318 @@ app.post('/admin/bookings/:id/reassign', requireAuth, requireRole('admin'), asyn
 // against (GET /psychologists/:id/availability) already only ever offers genuinely
 // free slots, so there's nothing left to approve. A Payment is always created here:
 // 'paid' if a Care Credit covered it, 'pending' (needs /payments/:id/checkout) if not.
-app.post('/bookings', requireConsentFor((req) => req.body?.resident_id), async (req, res) => {
-  const { resident_id, psychologist_id, schedule, use_credit } = req.body;
+// ---------------------------------------------------------------------------
+// Appointment workflow: request -> psychologist decision -> resident payment
+// ---------------------------------------------------------------------------
+// See db/appointment_workflow.sql for the statuses and the transaction
+// functions. Nothing here confirms an appointment without a verified payment.
 
-  if (!resident_id || !psychologist_id || !schedule) {
-    return res.status(400).json({ error: 'resident_id, psychologist_id, and schedule are required' });
+// How long a resident has to pay once the psychologist accepts (hours).
+// Configurable with APPOINTMENT_PAYMENT_HOURS; never later than the session itself.
+const APPOINTMENT_PAYMENT_HOURS = Number(process.env.APPOINTMENT_PAYMENT_HOURS) || 24;
+const paymentDueAt = () => new Date(Date.now() + APPOINTMENT_PAYMENT_HOURS * 3600 * 1000).toISOString();
+const fmtWhen = (iso) => new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long', timeStyle: 'short' });
+const fmtDate = (iso) => new Date(iso).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long' });
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' });
+const RESIDENT_APPT_LINK = (id) => `/appointments?id=${id}`;
+const PSYCH_APPT_LINK = (id) => `/psychologist/schedule?booking=${id}`;
+
+const APPOINTMENT_RPC_ERRORS = {
+  BOOKING_NOT_FOUND: [404, 'Appointment not found'],
+  NOT_YOUR_BOOKING: [403, 'This is not your appointment'],
+  BOOKING_NOT_PENDING: [409, 'This request has already been handled'],
+  SLOT_IN_PAST: [409, 'That time has already passed'],
+  SLOT_TAKEN: [409, 'That time is no longer available. Please choose another schedule.'],
+  SAME_TIME: [400, 'Choose a different date or time from the current one'],
+  CANNOT_RESCHEDULE: [409, 'This appointment can no longer be rescheduled'],
+  NO_PROPOSAL: [409, 'There is no proposed schedule to respond to'],
+  NOT_AWAITING_PAYMENT: [409, 'This appointment is not waiting for payment'],
+  PAYMENT_EXPIRED: [410, 'The payment deadline for this appointment has passed'],
+  NO_PENDING_PAYMENT: [409, 'There is no payment due for this appointment'],
+  NO_CREDIT: [409, 'You have no available Care Credits'],
+  NO_SESSION_PRICE: [409, 'Set your session price on your profile before accepting requests'],
+};
+function rpcError(res, error) {
+  if (error.code === '23505') return res.status(409).json({ error: 'That time is no longer available. Please choose another schedule.' });
+  const known = APPOINTMENT_RPC_ERRORS[error.message];
+  if (known) return res.status(known[0]).json({ error: known[1] });
+  console.error('[appointments] database error:', error.code, error.message);
+  // Only a genuinely missing migration object gets the "run the migration" hint.
+  if (/(does not exist|Could not find the function)/i.test(error.message) && /appointment_|consultation_mode|payment_due_at|proposed_schedule/.test(error.message)) {
+    return res.status(500).json({ error: 'Run db/appointment_workflow.sql to enable appointment requests.' });
   }
+  return res.status(500).json({ error: error.message });
+}
 
-  // Only verified psychologists can be booked. The listing already hides the
-  // rest, but create_booking_transaction itself doesn't check, so a direct
-  // API call could otherwise book a pending / denied psychologist.
-  const { data: bookable } = await supabase
-    .from('Psychologist').select('is_verified').eq('psychologist_id', psychologist_id).maybeSingle();
-  if (!bookable?.is_verified) {
-    return res.status(404).json({ error: 'This psychologist is not available for booking right now' });
+async function appointmentParties(bookingId) {
+  const { data } = await supabase
+    .from('Booking')
+    .select('booking_id, resident_id, psychologist_id, schedule, proposed_schedule, User(name), Psychologist(user_id, User(name))')
+    .eq('booking_id', bookingId).single();
+  return {
+    booking: data,
+    residentId: data?.resident_id,
+    residentName: data?.User?.name || 'A resident',
+    psychUserId: data?.Psychologist?.user_id,
+    psychName: data?.Psychologist?.User?.name || 'your psychologist',
+  };
+}
+const drName = (n) => (/^dr\.?\s/i.test(n) ? n : `Dr. ${n}`);
+
+// Is this hour one the psychologist actually offers and is still free?
+async function isOfferedSlot(psychologistId, iso, ignoreBookingId) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()) || d.getUTCMinutes() !== 0 || d <= new Date()) return false;
+  const local = new Date(d.getTime() + 8 * 3600 * 1000); // Asia/Manila
+  const month = `${local.getUTCFullYear()}-${String(local.getUTCMonth() + 1).padStart(2, '0')}`;
+  const dateStr = `${month}-${String(local.getUTCDate()).padStart(2, '0')}`;
+  const label = `${String(local.getUTCHours()).padStart(2, '0')}:00`;
+  const avail = await computeMonthAvailability(psychologistId, month, ignoreBookingId);
+  return Boolean(avail?.[dateStr]?.slots?.includes(label));
+}
+
+// POST /bookings -- resident requests an appointment. Status: Pending Approval.
+// No payment and no Care Credit are taken here.
+app.post('/bookings', requireAuth, requireRole('resident'), async (req, res) => {
+  const { psychologist_id, schedule } = req.body;
+  const consultationMode = req.body.consultation_mode || 'online';
+  const reason = String(req.body.reason || '').trim().slice(0, 1000) || null;
+  if (!psychologist_id || !schedule) return res.status(400).json({ error: 'Choose a date and time first' });
+  if (!['online', 'face_to_face'].includes(consultationMode)) return res.status(400).json({ error: 'Choose Online or Face-to-Face' });
+
+  const { data: psych } = await supabase
+    .from('Psychologist').select('psychologist_id, user_id, is_verified, session_price, consultation_types, User(name)')
+    .eq('psychologist_id', psychologist_id).maybeSingle();
+  if (!psych?.is_verified || psych.session_price == null) return res.status(404).json({ error: 'This psychologist is not available for booking right now' });
+  if (Array.isArray(psych.consultation_types) && psych.consultation_types.length && !psych.consultation_types.includes(consultationMode)) {
+    return res.status(400).json({ error: 'This psychologist does not offer that consultation type' });
+  }
+  if (!(await isOfferedSlot(psych.psychologist_id, schedule))) {
+    return res.status(409).json({ error: 'That time is no longer available. Please choose another schedule.' });
   }
 
   const { data, error } = await supabase.rpc('create_booking_transaction', {
-    p_resident_id: resident_id,
-    p_psychologist_id: psychologist_id,
+    p_resident_id: req.user.user_id,
+    p_psychologist_id: psych.psychologist_id,
     p_schedule: schedule,
-    p_auto_confirm: true,
-    p_use_credit: use_credit !== false,
+    p_auto_confirm: false,
+    p_use_credit: false,
   });
+  if (error) return rpcError(res, error);
 
-  if (error) {
-    if (error.message === 'PSYCHOLOGIST_NOT_FOUND') {
-      return res.status(404).json({ error: 'This psychologist is not available for booking right now' });
-    }
-    if (error.code === '23505') {
-      return res.status(409).json({ error: 'This slot was just requested by someone else. Please pick another time.' });
-    }
-    return res.status(500).json({ error: error.message });
+  const bookingId = data.booking.booking_id;
+  const { data: booking, error: upError } = await supabase
+    .from('Booking')
+    .update({ consultation_mode: consultationMode, reason, status_changed_at: new Date().toISOString() })
+    .eq('booking_id', bookingId).select().single();
+  if (upError) {
+    await supabase.from('Booking').update({ status: 'cancelled' }).eq('booking_id', bookingId);
+    return rpcError(res, upError);
   }
 
-  // Since this is now auto-confirmed rather than a request they'd see in a
-  // pending queue, the psychologist needs an explicit heads-up that a session
-  // just landed on their calendar. Best-effort: the booking already succeeded
-  // either way, so a notification failure shouldn't fail the response.
-  try {
-    const { data: psychologist } = await supabase
-      .from('Psychologist')
-      .select('user_id')
-      .eq('psychologist_id', psychologist_id)
-      .single();
-    if (psychologist) {
-      await supabase.from('Notification').insert([{
-        user_id: psychologist.user_id,
-        type: 'system',
-        title: 'New session booked',
-        body: 'A resident just booked a confirmed session with you.',
-        link: '/psychologist/schedule',
-        read: false,
-      }]);
-    }
-  } catch {
-    // best-effort
-  }
-
-  res.status(201).json(data);
+  await notifyUser(
+    psych.user_id,
+    'New appointment request',
+    `${req.user.name || 'A resident'} requested an appointment on ${fmtDate(schedule)} at ${fmtTime(schedule)}. Review it in your calendar.`,
+    PSYCH_APPT_LINK(bookingId),
+  );
+  res.status(201).json({ booking, status: 'pending' });
 });
+
+// GET /residents/me/appointments -- the resident's own appointments with
+// everything the My Appointments page shows.
+app.get('/residents/me/appointments', requireAuth, requireRole('resident'), async (req, res) => {
+  await expireUnpaidAppointments();
+  const { data, error } = await supabase
+    .from('Booking')
+    .select('*, Psychologist(psychologist_id, session_price, profile_photo_url, User(name)), Payment(payment_id, amount, status, receipt_no, payment_method, paid_at)')
+    .eq('resident_id', req.user.user_id)
+    .order('schedule', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  const { count } = await supabase.from('Care_Credit').select('credit_id', { count: 'exact', head: true })
+    .eq('resident_id', req.user.user_id).eq('status', 'available');
+  res.json({ appointments: data, available_credits: count || 0, payment_window_hours: APPOINTMENT_PAYMENT_HOURS, payment_mode: paymentMode() });
+});
+
+async function ownPsychologistIdOr404(req, res) {
+  const id = await getOwnPsychologistId(req.user.user_id);
+  if (!id) res.status(404).json({ error: 'No psychologist profile found for this account' });
+  return id;
+}
+
+// POST /bookings/:id/accept -- psychologist accepts: Awaiting Resident Payment.
+app.post('/bookings/:id/accept', requireAuth, requireRole('psychologist'), requireVerifiedPsychologist, async (req, res) => {
+  const psychologistId = await ownPsychologistIdOr404(req, res);
+  if (!psychologistId) return;
+  const { data, error } = await supabase.rpc('accept_appointment_request', {
+    p_booking_id: Number(req.params.id), p_psychologist_id: psychologistId, p_due_at: paymentDueAt(),
+  });
+  if (error) return rpcError(res, error);
+  const p = await appointmentParties(req.params.id);
+  const b = data.booking;
+  if (data.confirmed) {
+    await notifyUser(p.residentId, 'Appointment confirmed', `Your appointment with ${drName(p.psychName)} on ${fmtDate(b.schedule)} at ${fmtTime(b.schedule)} is confirmed. It was covered by your Care Credit.`, RESIDENT_APPT_LINK(b.booking_id));
+  } else {
+    await notifyUser(
+      p.residentId, 'Appointment accepted — payment needed',
+      `Good news! ${drName(p.psychName)} has accepted your appointment request for ${fmtDate(b.schedule)} at ${fmtTime(b.schedule)}. Please proceed with payment to officially confirm your appointment. Pay before ${fmtWhen(b.payment_due_at)} to keep this slot.`,
+      RESIDENT_APPT_LINK(b.booking_id),
+    );
+  }
+  res.json(data);
+});
+
+// POST /bookings/:id/decline  { reason }
+app.post('/bookings/:id/decline', requireAuth, requireRole('psychologist'), async (req, res) => {
+  const reason = String(req.body?.reason || '').trim();
+  if (reason.length < 5) return res.status(400).json({ error: 'Please give the resident a reason (at least 5 characters).' });
+  const psychologistId = await ownPsychologistIdOr404(req, res);
+  if (!psychologistId) return;
+  const { data, error } = await supabase.rpc('decline_appointment_request', {
+    p_booking_id: Number(req.params.id), p_psychologist_id: psychologistId, p_reason: reason,
+  });
+  if (error) return rpcError(res, error);
+  const p = await appointmentParties(req.params.id);
+  await notifyUser(
+    p.residentId, 'Appointment request declined',
+    `Your appointment request with ${drName(p.psychName)} has been declined. Reason: ${reason}. You may select another available schedule.`,
+    RESIDENT_APPT_LINK(req.params.id),
+  );
+  res.json(data);
+});
+
+// POST /bookings/:id/propose-reschedule  { schedule, note }
+app.post('/bookings/:id/propose-reschedule', requireAuth, requireRole('psychologist'), async (req, res) => {
+  const { schedule } = req.body || {};
+  const note = String(req.body?.note || '').trim();
+  if (!schedule) return res.status(400).json({ error: 'Choose the new date and time' });
+  if (note.length < 5) return res.status(400).json({ error: 'Please explain the change to the resident (at least 5 characters).' });
+  const psychologistId = await ownPsychologistIdOr404(req, res);
+  if (!psychologistId) return;
+  if (!(await isOfferedSlot(psychologistId, schedule, Number(req.params.id)))) {
+    return res.status(409).json({ error: 'That time is not one of your available slots. Please choose another.' });
+  }
+  const { data, error } = await supabase.rpc('propose_appointment_reschedule', {
+    p_booking_id: Number(req.params.id), p_psychologist_id: psychologistId, p_new: schedule, p_note: note,
+  });
+  if (error) return rpcError(res, error);
+  const p = await appointmentParties(req.params.id);
+  await notifyUser(
+    p.residentId, 'New schedule proposed',
+    `${drName(p.psychName)} has suggested a new appointment schedule: ${fmtDate(schedule)} at ${fmtTime(schedule)}. Please review and accept the proposed date and time. Note: ${note}`,
+    RESIDENT_APPT_LINK(req.params.id),
+  );
+  res.json(data);
+});
+
+// POST /bookings/:id/reschedule-response  { accept: true|false }
+app.post('/bookings/:id/reschedule-response', requireAuth, requireRole('resident'), async (req, res) => {
+  const accept = req.body?.accept === true;
+  const { data, error } = await supabase.rpc('respond_appointment_reschedule', {
+    p_booking_id: Number(req.params.id), p_resident_id: req.user.user_id, p_accept: accept, p_due_at: paymentDueAt(),
+  });
+  if (error) return rpcError(res, error);
+  const p = await appointmentParties(req.params.id);
+  const b = data.booking;
+  await notifyUser(
+    p.psychUserId,
+    accept ? 'Proposed schedule accepted' : 'Proposed schedule rejected',
+    accept
+      ? `${p.residentName} accepted the new schedule: ${fmtDate(b.schedule)} at ${fmtTime(b.schedule)}.${data.already_paid ? ' The appointment remains confirmed.' : ' They will now complete payment.'}`
+      : `${p.residentName} rejected the proposed schedule. The time slot is free again.`,
+    PSYCH_APPT_LINK(req.params.id),
+  );
+  if (accept && !data.already_paid) {
+    await notifyUser(p.residentId, 'Payment needed to confirm', `You accepted the new schedule (${fmtDate(b.schedule)} at ${fmtTime(b.schedule)}). Please complete payment before ${fmtWhen(b.payment_due_at)} to confirm your appointment.`, RESIDENT_APPT_LINK(b.booking_id));
+  }
+  res.json(data);
+});
+
+async function notifyAppointmentConfirmed(bookingId) {
+  const p = await appointmentParties(bookingId);
+  if (!p.booking) return;
+  await notifyUser(
+    p.residentId, 'Appointment confirmed',
+    `Your appointment is officially confirmed! Your payment was successful. You are scheduled with ${drName(p.psychName)} on ${fmtDate(p.booking.schedule)} at ${fmtTime(p.booking.schedule)}.`,
+    RESIDENT_APPT_LINK(bookingId),
+  );
+  await notifyUser(
+    p.psychUserId, 'Appointment confirmed',
+    `A resident has completed payment for the appointment. The appointment is now officially confirmed. (${p.residentName}, ${fmtDate(p.booking.schedule)} at ${fmtTime(p.booking.schedule)})`,
+    PSYCH_APPT_LINK(bookingId),
+  );
+}
+
+// POST /bookings/:id/pay-with-credit -- resident uses a Care Credit to pay.
+app.post('/bookings/:id/pay-with-credit', requireAuth, requireRole('resident'), async (req, res) => {
+  const { data, error } = await supabase.rpc('pay_appointment_with_credit', {
+    p_booking_id: Number(req.params.id), p_resident_id: req.user.user_id,
+  });
+  if (error) return rpcError(res, error);
+  await notifyAppointmentConfirmed(req.params.id);
+  res.json(data);
+});
+
+// Releases accepted appointments whose payment deadline passed. Before
+// releasing one with an open PayMongo checkout, PayMongo is asked whether it
+// was actually paid, so a resident who paid at the last minute is confirmed,
+// not cancelled.
+let expiringNow = false;
+async function expireUnpaidAppointments() {
+  if (expiringNow) return;
+  expiringNow = true;
+  try {
+    const { data: due, error } = await supabase
+      .from('Booking')
+      .select('booking_id, status, Payment(payment_id, status, paymongo_checkout_session_id)')
+      .in('status', ['awaiting_payment', 'reschedule_accepted'])
+      .lt('payment_due_at', new Date().toISOString());
+    if (error) { console.error('[appointments] expiry check failed:', error.message); return; }
+    if (!due?.length) return;
+    for (const b of due) {
+      const pending = (b.Payment || []).filter((x) => x.status === 'pending');
+      let paidNow = false;
+      for (const pay of pending) {
+        if (pay.paymongo_checkout_session_id && process.env.PAYMONGO_SECRET_KEY) {
+          const r = await syncPaymongoPayment(pay.payment_id, pay.paymongo_checkout_session_id).catch(() => null);
+          if (r?.paid) paidNow = true;
+        }
+      }
+      if (paidNow) continue;
+      const { data: released } = await supabase
+        .from('Booking')
+        .update({ status: 'cancelled', cancellation_reason: 'payment_deadline', payment_due_at: null, status_changed_at: new Date().toISOString() })
+        .eq('booking_id', b.booking_id).eq('status', b.status)
+        .select('booking_id');
+      if (!released?.length) continue;
+      await supabase.from('Payment').update({ status: 'cancelled' }).eq('booking_id', b.booking_id).eq('status', 'pending');
+      const p = await appointmentParties(b.booking_id);
+      await notifyUser(p.residentId, 'Payment deadline passed', `The payment deadline for your appointment with ${drName(p.psychName)} on ${fmtDate(p.booking.schedule)} at ${fmtTime(p.booking.schedule)} has passed, so the time slot was released. You may request another schedule.`, RESIDENT_APPT_LINK(b.booking_id));
+      await notifyUser(p.psychUserId, 'Unpaid appointment released', `${p.residentName}'s accepted appointment on ${fmtDate(p.booking.schedule)} at ${fmtTime(p.booking.schedule)} was not paid in time, so the slot is open again.`, PSYCH_APPT_LINK(b.booking_id));
+      emitBookingUpdated({ bookingId: b.booking_id });
+    }
+  } catch (err) {
+    console.error('[appointments] expiry check failed:', err.message);
+  } finally {
+    expiringNow = false;
+  }
+}
+setTimeout(expireUnpaidAppointments, 20 * 1000);
+setInterval(expireUnpaidAppointments, 5 * 60 * 1000);
+
+// Asks PayMongo whether a checkout session was paid; if so, records the
+// payment and confirms the appointment (once). Returns { paid, payment }.
+async function syncPaymongoPayment(paymentId, checkoutSessionId) {
+  const session = await paymongoRequest('GET', `/checkout_sessions/${checkoutSessionId}`);
+  const paidPayment = (session.data.attributes.payments || []).find((x) => x.attributes.status === 'paid');
+  if (!paidPayment) return { paid: false };
+  const { data, error } = await supabase.rpc('confirm_appointment_payment', {
+    p_payment_id: Number(paymentId), p_paymongo_payment_id: paidPayment.id,
+  });
+  if (error) throw error;
+  if (data.newly_confirmed) await notifyAppointmentConfirmed(data.booking.booking_id);
+  return { paid: true, payment: data.payment, booking: data.booking };
+}
 
 // GET /psychologists/me/booking-requests — the logged-in psychologist's own pending
 // appointment requests, oldest first.
@@ -4534,7 +4803,7 @@ app.get('/psychologists/me/booking-requests', requireAuth, requireRole('psycholo
 
   const { data, error } = await supabase
     .from('Booking')
-    .select('*, User(name)')
+    .select('*, User(name, email, barangay_id, Barangay(name)), Payment(payment_id, status, amount, receipt_no, payment_method, paid_at)')
     .eq('psychologist_id', psychologist.psychologist_id)
     .eq('status', 'pending')
     .order('created_at', { ascending: true });
@@ -4551,6 +4820,7 @@ app.get('/psychologists/me/booking-requests', requireAuth, requireRole('psycholo
 // round trip per booking. start/end filter by `schedule`, inclusive, for a
 // calendar view's visible range -- both optional, omitting them returns everything.
 app.get('/psychologists/me/bookings', requireAuth, requireRole('psychologist'), async (req, res) => {
+  await expireUnpaidAppointments();
   const { data: psychologist, error: psychError } = await supabase
     .from('Psychologist')
     .select('psychologist_id')
@@ -4561,7 +4831,7 @@ app.get('/psychologists/me/bookings', requireAuth, requireRole('psychologist'), 
 
   let query = supabase
     .from('Booking')
-    .select('*, User(name), Payment(status, amount)')
+    .select('*, User(name, email, barangay_id, Barangay(name)), Payment(payment_id, status, amount, receipt_no, payment_method, paid_at)')
     .eq('psychologist_id', psychologist.psychologist_id)
     .order('schedule', { ascending: true });
 
@@ -4859,59 +5129,6 @@ app.get('/psychologists/me/reports', requireAuth, requireRole('psychologist'), a
 
 // POST /bookings/:id/accept — confirms the request: consumes the reserved credit (if
 // any) and creates the Payment. See db/booking_accept_decline.sql.
-app.post('/bookings/:id/accept', requireAuth, requireRole('psychologist'), requireVerifiedPsychologist, async (req, res) => {
-  const { data: psychologist, error: psychError } = await supabase
-    .from('Psychologist')
-    .select('psychologist_id')
-    .eq('user_id', req.user.user_id)
-    .single();
-
-  if (psychError || !psychologist) return res.status(404).json({ error: 'No psychologist profile found for this account' });
-
-  const { data, error } = await supabase.rpc('accept_booking_request', {
-    p_booking_id: req.params.id,
-    p_psychologist_id: psychologist.psychologist_id,
-  });
-
-  if (error) {
-    if (error.message === 'BOOKING_NOT_FOUND') return res.status(404).json({ error: 'Booking not found' });
-    if (error.message === 'NOT_YOUR_BOOKING') return res.status(403).json({ error: 'This is not your booking request' });
-    if (error.message === 'BOOKING_NOT_PENDING') return res.status(409).json({ error: 'This request is no longer pending' });
-    return res.status(500).json({ error: error.message });
-  }
-
-  res.json(data);
-});
-
-// POST /bookings/:id/decline — releases the reserved credit back to 'available' and
-// frees up the slot for someone else to request. See db/booking_accept_decline.sql.
-app.post('/bookings/:id/decline', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const { data: psychologist, error: psychError } = await supabase
-    .from('Psychologist')
-    .select('psychologist_id')
-    .eq('user_id', req.user.user_id)
-    .single();
-
-  if (psychError || !psychologist) return res.status(404).json({ error: 'No psychologist profile found for this account' });
-
-  const { data, error } = await supabase.rpc('decline_booking_request', {
-    p_booking_id: req.params.id,
-    p_psychologist_id: psychologist.psychologist_id,
-  });
-
-  if (error) {
-    if (error.message === 'BOOKING_NOT_FOUND') return res.status(404).json({ error: 'Booking not found' });
-    if (error.message === 'NOT_YOUR_BOOKING') return res.status(403).json({ error: 'This is not your booking request' });
-    if (error.message === 'BOOKING_NOT_PENDING') return res.status(409).json({ error: 'This request is no longer pending' });
-    return res.status(500).json({ error: error.message });
-  }
-
-  res.json(data);
-});
-
-// POST /bookings/:id/cancel — resident cancelling their own booking. Reuses the same
-// admin_cancel_booking transaction (releases the credit, refunds/cancels the
-// Payment) — the function itself has no role logic, ownership is checked here.
 app.post('/bookings/:id/cancel', requireAuth, requireRole('resident'), async (req, res) => {
   const { data: booking, error: findError } = await supabase
     .from('Booking')
@@ -4937,6 +5154,9 @@ app.post('/bookings/:id/cancel', requireAuth, requireRole('resident'), async (re
     return res.status(500).json({ error: error.message });
   }
 
+  await supabase.from('Booking').update({ cancellation_reason: 'resident', status_changed_at: new Date().toISOString() }).eq('booking_id', req.params.id);
+  const p = await appointmentParties(req.params.id);
+  await notifyUser(p.psychUserId, 'Appointment cancelled', `${p.residentName} cancelled their appointment on ${fmtDate(p.booking.schedule)} at ${fmtTime(p.booking.schedule)}. The slot is open again.`, PSYCH_APPT_LINK(req.params.id));
   res.json(data);
 });
 
@@ -4997,6 +5217,10 @@ app.post('/bookings/:id/psychologist-cancel', requireAuth, requireRole('psycholo
     return res.status(500).json({ error: error.message });
   }
 
+  await supabase.from('Booking').update({ cancellation_reason: 'psychologist', status_changed_at: new Date().toISOString() }).eq('booking_id', req.params.id);
+  const p = await appointmentParties(req.params.id);
+  const refunded = data?.booking && (await supabase.from('Payment').select('status').eq('booking_id', req.params.id).eq('status', 'refunded')).data?.length;
+  await notifyUser(p.residentId, 'Appointment cancelled', `${drName(p.psychName)} cancelled your appointment on ${fmtDate(p.booking.schedule)} at ${fmtTime(p.booking.schedule)}.${refunded ? ' Your payment will be refunded according to the cancellation policy.' : ''} You may request another schedule.`, RESIDENT_APPT_LINK(req.params.id));
   res.json(data);
 });
 
@@ -5027,7 +5251,7 @@ app.post('/bookings/:id/resend-payment-notification', requireAuth, requireRole('
     type: 'system',
     title: 'Payment reminder',
     body: `Your session on ${new Date(booking.schedule).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })} is still awaiting payment.`,
-    link: `/session/${req.params.id}`,
+    link: RESIDENT_APPT_LINK(req.params.id),
     read: false,
   }]);
   if (error) return res.status(500).json({ error: error.message });
@@ -6595,75 +6819,254 @@ app.get('/group-session-token/:groupSessionId', (req, res) => {
 });
 
 // POST /auth/signup
-app.post('/auth/signup', async (req, res) => {
-  const { name, email, password, role, barangay_id, license_no, credentials, session_price } = req.body;
+// ---------------------------------------------------------------------------
+// Registration: email + 6-digit code, or Google (Firebase)
+// ---------------------------------------------------------------------------
+// The account is created only after the email is verified (by the code) or
+// proven by Google. Pending sign-ups live in "Registration_Verification" --
+// see db/registration_verification.sql.
+const crypto = require('crypto');
+const SIGNUP_ROLES = ['resident', 'psychologist']; // LGU/admin accounts are created by an admin
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_RESEND_MS = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
 
-  if (!name || !email || !password || !role || !barangay_id) {
-    return res.status(400).json({ error: 'name, email, password, role, and barangay_id are required' });
+const normalizeEmail = (e) => String(e || '').trim().toLowerCase();
+const otpHash = (email, code) => crypto.createHash('sha256').update(`${email}:${code}:${process.env.JWT_SECRET}`).digest('hex');
+const isProductionHost = () => Boolean(process.env.RENDER || process.env.NODE_ENV === 'production');
+
+function passwordProblem(password) {
+  const p = String(password || '');
+  if (p.length < 8) return 'Password must be at least 8 characters.';
+  if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) return 'Password must include both letters and numbers.';
+  return null;
+}
+
+// Validates the "who are you" step shared by both sign-up paths.
+async function profileProblem(p) {
+  if (!String(p.name || '').trim()) return 'Please enter your full name.';
+  if (!SIGNUP_ROLES.includes(p.role)) return 'Please choose whether you are a Resident or a Psychologist.';
+  if (!p.barangay_id) return 'Please select your barangay.';
+  const { data: b } = await supabase.from('Barangay').select('barangay_id').eq('barangay_id', p.barangay_id).maybeSingle();
+  if (!b) return 'Please select a valid barangay.';
+  if (p.role === 'psychologist' && (!String(p.license_no || '').trim() || !String(p.credentials || '').trim())) {
+    return 'PRC license number and credentials are required for psychologists.';
   }
+  return null;
+}
 
-  // Psychologist applicants need these up front — an admin can't verify a license
-  // number that was never collected. session_price is deliberately NOT required
-  // here: it's set later from the psychologist's own profile, after signup --
-  // create_booking_transaction already refuses to book a psychologist with no
-  // price set (PSYCHOLOGIST_NOT_FOUND), so this can never be booked around.
-  if (role === 'psychologist' && (!license_no || !credentials)) {
-    return res.status(400).json({ error: 'license_no and credentials are required for psychologists' });
-  }
+async function emailTaken(email) {
+  const { data } = await supabase.from('User').select('user_id').ilike('email', email).limit(1);
+  return Boolean(data && data.length);
+}
 
-  // Check if email already exists
-  const { data: existing } = await supabase
-    .from('User')
-    .select('user_id')
-    .eq('email', email)
-    .limit(1);
-
-  if (existing && existing.length > 0) {
-    return res.status(409).json({ error: 'An account with this email already exists' });
-  }
-
-  const hashedPassword = await bcrypt.hash(password, 10);
-
-  const { data, error } = await supabase
-    .from('User')
-    .insert([{
-      name,
-      email,
-      password: hashedPassword,
-      role,
-      barangay_id,
-      status: 'active',
-    }])
-    .select('user_id, name, email, role, barangay_id, status'); // never return the password
-
-  if (error) {
-    return res.status(500).json({ error: friendlyDbError(error) });
-  }
-
-  const user = data[0];
-
+// The one place an account is created (email-verified or Google).
+async function createAccount({ name, email, passwordHash, role, barangay_id, license_no, credentials, googleUid }) {
+  const row = {
+    name: String(name).trim(), email, password: passwordHash, role, barangay_id, status: 'active',
+    ...(googleUid ? { google_uid: googleUid, auth_provider: 'google' } : { auth_provider: 'password' }),
+  };
+  const { data, error } = await supabase.from('User').insert([row]).select('user_id, name, email, role, barangay_id, status').single();
+  if (error) return { error };
   if (role === 'psychologist') {
-    // Unverified and unbookable until an admin approves it — see POST /admin/psychologists/:id/verify
-    const { error: psychError } = await supabase
-      .from('Psychologist')
-      .insert([{
-        user_id: user.user_id,
-        license_no,
-        credentials,
-        session_price: session_price ? Number(session_price) : null,
-        specialties: [],
-        is_verified: false,
-        is_available: false,
-      }]);
-
+    // Unverified and unbookable until an admin approves it.
+    const { error: psychError } = await supabase.from('Psychologist').insert([{
+      user_id: data.user_id, license_no: String(license_no).trim(), credentials: String(credentials).trim(),
+      session_price: null, specialties: [], is_verified: false, is_available: false,
+    }]);
     if (psychError) {
-      // Roll back the User row rather than leaving a psychologist account with no profile
-      await supabase.from('User').delete().eq('user_id', user.user_id);
-      return res.status(500).json({ error: psychError.message });
+      await supabase.from('User').delete().eq('user_id', data.user_id);
+      return { error: psychError };
     }
   }
+  return { user: data };
+}
 
-  res.status(201).json(user);
+function issueLogin(user) {
+  const token = jwt.sign({ user_id: user.user_id, role: user.role, name: user.name }, process.env.JWT_SECRET, { expiresIn: '8h' });
+  return { token, user: { user_id: user.user_id, name: user.name, email: user.email, role: user.role, barangay_id: user.barangay_id } };
+}
+
+async function sendVerificationEmail(email, name, code) {
+  if (!process.env.BREVO_API_KEY || !process.env.MAIL_FROM_EMAIL) {
+    if (isProductionHost()) return { error: 'Email verification is not set up on the server yet. Please contact the administrator.' };
+    // Local development without an email service: show the code in the server console.
+    console.log(`[signup] (no email service configured) verification code for ${email}: ${code}`);
+    return { ok: true, dev: true };
+  }
+  const html = `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;color:#1C2420">
+    <h2 style="color:#2F5D50;margin-bottom:4px">OpenUp</h2>
+    <p>Hi ${String(name || '').replace(/[<>&]/g, '')},</p>
+    <p>Use this code to verify your email and finish creating your OpenUp account:</p>
+    <p style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#2F5D50;margin:16px 0">${code}</p>
+    <p>This code expires in 5 minutes. If you didn't try to sign up, you can ignore this email.</p>
+  </div>`;
+  try {
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        sender: { email: process.env.MAIL_FROM_EMAIL, name: process.env.MAIL_FROM_NAME || 'OpenUp' },
+        to: [{ email, name: name || email }],
+        subject: `${code} is your OpenUp verification code`,
+        htmlContent: html,
+        textContent: `Your OpenUp verification code is ${code}. It expires in 5 minutes.`,
+      }),
+    });
+    if (!r.ok) {
+      console.error('[signup] Brevo send failed:', r.status, await r.text());
+      return { error: 'We could not send the verification email. Please try again in a moment.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    console.error('[signup] Brevo send error:', err.message);
+    return { error: 'We could not send the verification email. Please try again in a moment.' };
+  }
+}
+
+async function issueCode(email, name, payload) {
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const now = Date.now();
+  const { error } = await supabase.from('Registration_Verification').upsert([{
+    email, code_hash: otpHash(email, code), payload, attempts: 0,
+    expires_at: new Date(now + OTP_TTL_MS).toISOString(), last_sent_at: new Date(now).toISOString(),
+  }], { onConflict: 'email' });
+  if (error) return { error: /Registration_Verification/.test(error.message) ? 'Run db/registration_verification.sql to enable sign-up verification.' : error.message };
+  const sent = await sendVerificationEmail(email, name, code);
+  if (sent.error) return { error: sent.error };
+  return { ok: true, dev: sent.dev };
+}
+
+// Old one-step sign-up: replaced by the verified flow below.
+app.post('/auth/signup', (req, res) => {
+  res.status(410).json({ error: 'Please use the updated sign-up form to create your account.' });
+});
+
+// POST /auth/register/start -- validate everything, then email a 6-digit code.
+// Nothing is written to "User" yet.
+app.post('/auth/register/start', async (req, res) => {
+  const b = req.body || {};
+  const email = normalizeEmail(b.email);
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+  const pw = passwordProblem(b.password);
+  if (pw) return res.status(400).json({ error: pw });
+  if (b.confirm_password !== undefined && b.confirm_password !== b.password) return res.status(400).json({ error: 'Passwords do not match.' });
+  const prof = await profileProblem(b);
+  if (prof) return res.status(400).json({ error: prof });
+  if (await emailTaken(email)) return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
+
+  const { data: pending } = await supabase.from('Registration_Verification').select('last_sent_at').eq('email', email).maybeSingle();
+  if (pending) {
+    const wait = OTP_RESEND_MS - (Date.now() - new Date(pending.last_sent_at).getTime());
+    if (wait > 0) return res.status(429).json({ error: `Please wait ${Math.ceil(wait / 1000)} seconds before requesting another code.`, retry_in: Math.ceil(wait / 1000) });
+  }
+
+  const payload = {
+    name: String(b.name).trim(), role: b.role, barangay_id: Number(b.barangay_id),
+    license_no: b.role === 'psychologist' ? String(b.license_no).trim() : null,
+    credentials: b.role === 'psychologist' ? String(b.credentials).trim() : null,
+    password_hash: await bcrypt.hash(String(b.password), 10),
+  };
+  const r = await issueCode(email, payload.name, payload);
+  if (r.error) return res.status(isProductionHost() ? 503 : 500).json({ error: r.error });
+  res.json({ email, expires_in: OTP_TTL_MS / 1000, resend_in: OTP_RESEND_MS / 1000, ...(r.dev ? { dev_note: 'No email service configured: the code was printed in the server console.' } : {}) });
+});
+
+// POST /auth/register/resend  { email }  -- new code, at most once a minute.
+app.post('/auth/register/resend', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const { data: pending } = await supabase.from('Registration_Verification').select('*').eq('email', email).maybeSingle();
+  if (!pending) return res.status(404).json({ error: 'No sign-up is waiting for this email. Please start again.' });
+  const wait = OTP_RESEND_MS - (Date.now() - new Date(pending.last_sent_at).getTime());
+  if (wait > 0) return res.status(429).json({ error: `Please wait ${Math.ceil(wait / 1000)} seconds before requesting another code.`, retry_in: Math.ceil(wait / 1000) });
+  const r = await issueCode(email, pending.payload?.name, pending.payload);
+  if (r.error) return res.status(503).json({ error: r.error });
+  res.json({ email, expires_in: OTP_TTL_MS / 1000, resend_in: OTP_RESEND_MS / 1000 });
+});
+
+// POST /auth/register/verify  { email, code }  -- creates the account.
+app.post('/auth/register/verify', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code || '').trim();
+  if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code from your email.' });
+  const { data: pending } = await supabase.from('Registration_Verification').select('*').eq('email', email).maybeSingle();
+  if (!pending) return res.status(404).json({ error: 'No sign-up is waiting for this email. Please start again.' });
+  if (new Date(pending.expires_at).getTime() < Date.now()) return res.status(410).json({ error: 'This code has expired. Tap "Resend code" to get a new one.' });
+  if (pending.attempts >= OTP_MAX_ATTEMPTS) return res.status(429).json({ error: 'Too many incorrect attempts. Tap "Resend code" to get a new one.' });
+
+  const ok = crypto.timingSafeEqual(Buffer.from(otpHash(email, code)), Buffer.from(pending.code_hash));
+  if (!ok) {
+    await supabase.from('Registration_Verification').update({ attempts: pending.attempts + 1 }).eq('email', email);
+    const left = OTP_MAX_ATTEMPTS - pending.attempts - 1;
+    return res.status(400).json({ error: left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.` : 'Too many incorrect attempts. Tap "Resend code" to get a new one.' });
+  }
+  if (await emailTaken(email)) {
+    await supabase.from('Registration_Verification').delete().eq('email', email);
+    return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
+  }
+  const p = pending.payload;
+  const { user, error } = await createAccount({ ...p, email, passwordHash: p.password_hash });
+  if (error) return res.status(500).json({ error: friendlyDbError(error) });
+  await supabase.from('Registration_Verification').delete().eq('email', email);
+  res.status(201).json({ created: true, email: user.email });
+});
+
+// Verifies a Firebase ID token with Google (Identity Toolkit) and returns the
+// verified identity. Needs FIREBASE_API_KEY (the web app's apiKey).
+async function verifyFirebaseToken(idToken) {
+  if (!process.env.FIREBASE_API_KEY) return { error: 'Google sign-in is not set up on the server yet.', status: 503 };
+  try {
+    const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${process.env.FIREBASE_API_KEY}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken }),
+    });
+    const data = await r.json();
+    const u = data.users?.[0];
+    if (!r.ok || !u) return { error: 'Google sign-in failed. Please try again.', status: 401 };
+    const google = (u.providerUserInfo || []).find((x) => x.providerId === 'google.com');
+    if (!google) return { error: 'Please sign in with a Google account.', status: 401 };
+    if (!u.emailVerified) return { error: 'Your Google email address is not verified.', status: 401 };
+    return { uid: u.localId, email: normalizeEmail(u.email), name: u.displayName || google.displayName || '' };
+  } catch {
+    return { error: 'Could not reach Google. Please try again.', status: 502 };
+  }
+}
+
+// POST /auth/google  { id_token, profile? }
+// Existing account (by Google id, or by the same email) -> logged in, and the
+// Google id is linked so it can never create a second account.
+// New person -> { needs_profile: true } until they choose role and barangay;
+// sending profile creates the account and logs them in.
+app.post('/auth/google', async (req, res) => {
+  const g = await verifyFirebaseToken(String(req.body?.id_token || ''));
+  if (g.error) return res.status(g.status).json({ error: g.error });
+
+  let { data: user } = await supabase.from('User').select('*').eq('google_uid', g.uid).maybeSingle();
+  if (!user) {
+    const { data: byEmail } = await supabase.from('User').select('*').ilike('email', g.email).limit(1);
+    user = byEmail?.[0] || null;
+    if (user) await supabase.from('User').update({ google_uid: g.uid }).eq('user_id', user.user_id);
+  }
+
+  if (user) {
+    if (user.status === 'suspended') return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
+    if (user.status === 'rejected') return res.status(403).json({ error: 'This account is not active.' });
+    return res.json(issueLogin(user));
+  }
+
+  const profile = req.body?.profile;
+  if (!profile) return res.json({ needs_profile: true, email: g.email, name: g.name });
+
+  const prof = await profileProblem({ ...profile, name: profile.name || g.name });
+  if (prof) return res.status(400).json({ error: prof });
+  // Google users sign in with Google, so their password is an unguessable random value.
+  const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+  const { user: created, error } = await createAccount({
+    name: profile.name || g.name, email: g.email, passwordHash, role: profile.role, barangay_id: Number(profile.barangay_id),
+    license_no: profile.license_no, credentials: profile.credentials, googleUid: g.uid,
+  });
+  if (error) return res.status(error.code === '23505' ? 409 : 500).json({ error: error.code === '23505' ? 'An account already exists for this Google account.' : friendlyDbError(error) });
+  res.status(201).json(issueLogin(created));
 });
 
 // POST /auth/login

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { IconX } from '@tabler/icons-react';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 // Create or edit a Subscription_Plan catalog entry. `plan` is null for create.
@@ -49,7 +50,27 @@ function SubscriptionPlanModal({ plan, onClose, onSaved }) {
 
         {error && <p className="text-sm text-red-600 mb-3">{error}</p>}
 
-        <form onSubmit={submit} className="space-y-3 mt-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            confirmAction({
+              title: plan ? 'Update Subscription Plan' : 'Create Subscription Plan',
+              message: plan
+                ? 'Barangays will see the updated plan details. Existing subscriptions keep the terms they signed up with.'
+                : 'The new plan will be available for barangays to choose.',
+              details: [
+                { label: 'Plan', value: form.name },
+                { label: 'Price', value: `₱${Number(form.price || 0).toLocaleString()}` },
+                { label: 'Care Credits', value: form.care_credits },
+                { label: 'Validity', value: `${form.validity_months} month(s)` },
+              ],
+              question: plan ? 'Are you sure you want to save the changes to this plan?' : 'Are you sure you want to create this plan?',
+              cancelLabel: 'Go Back', confirmLabel: plan ? 'Yes, Save Changes' : 'Yes, Create Plan', tone: 'neutral',
+              onConfirm: () => submit({ preventDefault() {} }),
+            });
+          }}
+          className="space-y-3 mt-3"
+        >
           <div>
             <label className="text-xs font-medium text-brand-ink/60 block mb-1">Plan name</label>
             <input

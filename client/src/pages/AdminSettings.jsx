@@ -3,6 +3,7 @@ import { IconSettings, IconDownload, IconShieldLock } from '@tabler/icons-react'
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 
 function downloadSnapshotJson(snapshot) {
@@ -91,7 +92,19 @@ function AdminSettings() {
               <p className="text-xs text-brand-ink/50">{maintenanceMode.description}</p>
             </div>
             <button
-              onClick={() => { playClick(); updateSetting('maintenance_mode', maintenanceMode.value === 'true' ? 'false' : 'true'); }}
+              onClick={() => {
+                playClick();
+                const turningOn = maintenanceMode.value !== 'true';
+                confirmAction({
+                  title: turningOn ? 'Turn On Maintenance Mode' : 'Turn Off Maintenance Mode',
+                  message: turningOn
+                    ? 'All users will see a maintenance notice until you turn it off.'
+                    : 'The maintenance notice will be removed for all users.',
+                  question: turningOn ? 'Are you sure you want to turn on maintenance mode?' : 'Are you sure you want to turn off maintenance mode?',
+                  cancelLabel: 'Go Back', confirmLabel: turningOn ? 'Yes, Turn On' : 'Yes, Turn Off', tone: turningOn ? 'warning' : 'neutral',
+                  onConfirm: () => updateSetting('maintenance_mode', turningOn ? 'true' : 'false'),
+                });
+              }}
               onMouseEnter={playHover}
               disabled={saving === 'maintenance_mode'}
               className={`interactive text-xs font-medium px-4 py-2 rounded-full text-white disabled:opacity-60 ${maintenanceMode.value === 'true' ? 'bg-red-600' : ''}`}

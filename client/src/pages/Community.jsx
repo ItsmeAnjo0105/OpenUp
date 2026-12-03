@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import Layout from '../components/Layout';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 
 function CommentThread({ testimonialId, currentUserId }) {
   const [comments, setComments] = useState([]);
@@ -76,9 +77,11 @@ function CommentThread({ testimonialId, currentUserId }) {
 
   const confirmRemove = (commentId) => {
     setConfirmDialog({
-      title: 'Are you sure you want to delete this comment?',
-      message: "This can't be undone.",
-      confirmLabel: 'Delete',
+      title: 'Delete Comment',
+      message: 'This comment will be removed from the post.',
+      question: 'Are you sure you want to permanently delete this comment? This action cannot be undone.',
+      cancelLabel: 'Cancel', confirmLabel: 'Yes, Delete', tone: 'destructive',
+      successMessage: 'Comment deleted.',
       onConfirm: () => remove(commentId),
     });
   };
@@ -95,7 +98,16 @@ function CommentThread({ testimonialId, currentUserId }) {
                 onChange={(e) => setEditDraft(e.target.value)}
                 className="flex-1 border border-brand-ink/15 rounded-lg px-2 py-1 text-sm"
               />
-              <button onClick={() => saveEdit(c.comment_id)} className="text-xs text-brand-primary font-medium">Save</button>
+              <button
+                onClick={() => confirmAction({
+                  title: 'Save Changes to Comment', question: 'Are you sure you want to save the changes to your comment?',
+                  cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'neutral',
+                  onConfirm: () => saveEdit(c.comment_id),
+                })}
+                className="text-xs text-brand-primary font-medium"
+              >
+                Save
+              </button>
               <button onClick={() => setEditingId(null)} className="text-xs text-brand-ink/50">Cancel</button>
             </div>
           ) : (
@@ -205,9 +217,11 @@ function Community() {
 
   const confirmRemove = (testimonialId) => {
     setConfirmDialog({
-      title: 'Are you sure you want to delete this post?',
-      message: "This can't be undone, and its comments will be deleted too.",
-      confirmLabel: 'Delete',
+      title: 'Delete Post',
+      message: 'The post and all of its comments will be removed from the community.',
+      question: 'Are you sure you want to permanently delete this post? This action cannot be undone.',
+      cancelLabel: 'Cancel', confirmLabel: 'Yes, Delete', tone: 'destructive',
+      successMessage: 'Post deleted.',
       onConfirm: () => remove(testimonialId),
     });
   };
@@ -232,7 +246,20 @@ function Community() {
 
         {error && <p className="text-sm text-red-600 mb-4">{error}</p>}
 
-        <form onSubmit={submit} className="bg-brand-surface rounded-2xl shadow-sm p-5 mb-6">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!draft.trim()) return;
+            confirmAction({
+              title: 'Share Post',
+              message: 'Your post will be visible to everyone in the OpenUp community.',
+              question: 'Are you sure you want to share this post?',
+              cancelLabel: 'Continue Editing', confirmLabel: 'Yes, Share Post', tone: 'neutral',
+              onConfirm: () => submit({ preventDefault() {} }),
+            });
+          }}
+          className="bg-brand-surface rounded-2xl shadow-sm p-5 mb-6"
+        >
           <textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -264,7 +291,14 @@ function Community() {
                   </div>
                 ) : (
                   <button
-                    onClick={() => report(t.testimonial_id)}
+                    onClick={() => confirmAction({
+                      title: 'Report Post',
+                      message: 'An administrator will review this post. The author is not told who reported it.',
+                      question: 'Are you sure you want to report this post?',
+                      cancelLabel: 'Cancel', confirmLabel: 'Yes, Report Post', tone: 'warning',
+                      successMessage: 'Thanks. The post was reported for review.',
+                      onConfirm: () => report(t.testimonial_id),
+                    })}
                     disabled={reportedIds.includes(t.testimonial_id) || t.flagged}
                     className="text-xs text-brand-ink/40 shrink-0 disabled:text-brand-ink/25"
                   >
@@ -282,7 +316,16 @@ function Community() {
                     className="flex-1 border border-brand-ink/15 rounded-lg px-3 py-2 text-sm"
                   />
                   <div className="flex flex-col gap-1">
-                    <button onClick={() => saveEdit(t.testimonial_id)} className="text-xs text-brand-primary font-medium">Save</button>
+                    <button
+                      onClick={() => confirmAction({
+                        title: 'Save Changes to Post', question: 'Are you sure you want to save the changes to your post?',
+                        cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'neutral',
+                        onConfirm: () => saveEdit(t.testimonial_id),
+                      })}
+                      className="text-xs text-brand-primary font-medium"
+                    >
+                      Save
+                    </button>
                     <button onClick={() => setEditingId(null)} className="text-xs text-brand-ink/50">Cancel</button>
                   </div>
                 </div>

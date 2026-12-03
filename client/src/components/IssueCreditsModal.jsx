@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { IconX } from '@tabler/icons-react';
 import { API_URL, authHeader } from '../config';
+import { confirmAction } from '../utils/confirm';
 
 // Shared by the LGU Dashboard's quick action and the OpenUp Care Credits page.
 // Always scoped server-side to the caller's own barangay (POST /lgu/me/care-credits/issue).
@@ -52,7 +53,21 @@ function IssueCreditsModal({ barangay, onClose, onIssued }) {
 
         {error && <p className="text-sm text-red-600 mb-3">{error}</p>}
 
-        <form onSubmit={submit} className="space-y-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const who = target === 'all' ? `All residents (${residents.length})` : residents.find((r) => String(r.user_id) === String(target))?.name;
+            confirmAction({
+              title: 'Issue Care Credits',
+              message: 'The Care Credits will be added to the resident account(s) and deducted from your barangay budget.',
+              details: [{ label: 'Recipient', value: who }, { label: 'Amount per resident', value: `₱${Number(amount || 0).toLocaleString()}` }],
+              question: 'Are you sure you want to issue these Care Credits?',
+              cancelLabel: 'Go Back', confirmLabel: 'Yes, Issue Credits', tone: 'important',
+              onConfirm: () => submit({ preventDefault() {} }),
+            });
+          }}
+          className="space-y-3"
+        >
           <div>
             <label className="text-xs font-medium text-brand-ink/60 block mb-1">Fund</label>
             <select

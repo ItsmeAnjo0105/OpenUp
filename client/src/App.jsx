@@ -1,6 +1,8 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import MaintenanceBanner from './components/MaintenanceBanner';
 import PrivacyConsentGate from './components/PrivacyConsentGate';
+import ConfirmHost from './components/ConfirmHost';
+import ToastHost from './components/ToastHost';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import Landing from './pages/Landing';
 import Login from './pages/Login';
@@ -8,6 +10,7 @@ import Signup from './pages/Signup';
 import Dashboard from './pages/Dashboard';
 import VoiceJournal from './pages/VoiceJournal';
 import BookCounseling from './pages/BookCounseling';
+import Appointments from './pages/Appointments';
 import Session from './pages/Session';
 import CrisisCompanion from './pages/CrisisCompanion';
 import MoodTracker from './pages/MoodTracker';
@@ -63,6 +66,8 @@ function App() {
   return (
     <>
       <MaintenanceBanner />
+      <ConfirmHost />
+      <ToastHost />
       <PrivacyConsentGate>
       <Routes>
       <Route path="/" element={<Landing />} />
@@ -72,6 +77,7 @@ function App() {
       <Route path="/dashboard" element={<Dashboard />} />
       <Route path="/voice-journal" element={<VoiceJournal />} />
       <Route path="/booking" element={<BookCounseling />} />
+      <Route path="/appointments" element={<Appointments />} />
       <Route path="/session/:bookingId" element={<Session />} />
       <Route path="/crisis-companion" element={<CrisisCompanion />} />
       <Route path="/mood-tracker" element={<MoodTracker />} />

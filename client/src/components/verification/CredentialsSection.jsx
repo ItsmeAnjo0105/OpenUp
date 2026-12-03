@@ -4,6 +4,7 @@ import {
   IconTrash, IconAlertTriangle, IconSend, IconPencil, IconCircleCheck, IconHistory,
 } from '@tabler/icons-react';
 import ConfirmDialog from '../ConfirmDialog';
+import { confirmAction } from '../../utils/confirm';
 import { API_URL, authHeader } from '../../config';
 import {
   displayStatus, DOCUMENT_TYPES, DOCUMENT_TYPE_LABEL, DOCUMENT_STATUS_META, SUBMISSION_KIND_LABEL,
@@ -254,7 +255,19 @@ function CredentialsSection({ onStatus }) {
           </div>
 
           {editingCreds ? (
-            <form onSubmit={saveCreds} className="grid sm:grid-cols-2 gap-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                confirmAction({
+                  title: 'Save Credential Changes',
+                  message: 'Changes to your license or credentials need to be reviewed by an administrator before they take effect.',
+                  question: 'Are you sure you want to save these credential changes?',
+                  cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Changes', tone: 'neutral',
+                  onConfirm: () => saveCreds({ preventDefault() {} }),
+                });
+              }}
+              className="grid sm:grid-cols-2 gap-3"
+            >
               {v.is_verified && (
                 <p className="sm:col-span-2 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2">
                   You are already verified. Changes here need admin review; your current verified details stay active until then.
@@ -405,7 +418,24 @@ function CredentialsSection({ onStatus }) {
               )}
             </div>
           )}
-          <input ref={fileRef} type="file" accept={ACCEPT} onChange={onFileChosen} className="hidden" />
+          <input
+            ref={fileRef} type="file" accept={ACCEPT} className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (!file) return;
+              confirmAction({
+                title: replaceTarget ? 'Replace Document' : 'Upload Document',
+                message: replaceTarget
+                  ? 'The new file will replace the current document once your submission is reviewed.'
+                  : 'This document will be added to your credentials for verification.',
+                details: [{ label: 'File', value: file.name }, { label: 'Size', value: Math.max(1, Math.round(file.size / 1024)) + ' KB' }],
+                question: replaceTarget ? 'Are you sure you want to replace this document?' : 'Are you sure you want to upload this document?',
+                cancelLabel: 'Cancel', confirmLabel: replaceTarget ? 'Yes, Replace' : 'Yes, Upload', tone: 'neutral',
+                onConfirm: () => onFileChosen({ target: { files: [file], value: '' } }),
+              });
+            }}
+          />
         </div>
       </section>
 

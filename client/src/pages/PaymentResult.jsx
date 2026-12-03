@@ -4,8 +4,9 @@ import { API_URL, authHeader } from '../config';
 
 function PaymentResult() {
   const [searchParams] = useSearchParams();
-  const [status, setStatus] = useState('checking');
+  const [syncStatus, setStatus] = useState('checking');
   const [error, setError] = useState('');
+  const [result, setResult] = useState(null); // { receipt_no, booking_id }
   const navigate = useNavigate();
 
   const paymentId = searchParams.get('payment_id');
@@ -17,10 +18,7 @@ function PaymentResult() {
       return;
     }
 
-    if (redirectStatus === 'cancelled') {
-      setStatus('cancelled');
-      return;
-    }
+    if (redirectStatus === 'cancelled') return;
 
     // Confirm with PayMongo directly rather than trusting the redirect alone --
     // a user could land on the success URL without actually completing payment.
@@ -32,6 +30,7 @@ function PaymentResult() {
           setStatus('error');
           return;
         }
+        setResult(data);
         setStatus(data.status === 'paid' ? 'paid' : 'pending');
       })
       .catch(() => {
@@ -39,6 +38,8 @@ function PaymentResult() {
         setStatus('error');
       });
   }, [paymentId, redirectStatus]);
+
+  const status = redirectStatus === 'cancelled' ? 'cancelled' : syncStatus;
 
   return (
     <div className="min-h-screen bg-brand-bg flex items-center justify-center px-6">
@@ -48,8 +49,11 @@ function PaymentResult() {
         {status === 'paid' && (
           <>
             <p className="text-3xl mb-2">✅</p>
-            <p className="font-display text-lg font-semibold mb-1">Payment successful</p>
-            <p className="text-sm text-brand-ink/60">Your session is now paid for.</p>
+            <p className="font-display text-lg font-semibold mb-1">Your appointment is officially confirmed!</p>
+            <p className="text-sm text-brand-ink/60">Your payment was successful. The psychologist has been notified.</p>
+            {result?.receipt_no && (
+              <p className="text-sm mt-4 bg-emerald-50 text-emerald-800 rounded-xl px-4 py-2.5">Payment reference: <span className="font-semibold">{result.receipt_no}</span></p>
+            )}
           </>
         )}
 
@@ -67,7 +71,7 @@ function PaymentResult() {
           <>
             <p className="text-3xl mb-2">✕</p>
             <p className="font-display text-lg font-semibold mb-1">Payment cancelled</p>
-            <p className="text-sm text-brand-ink/60">You can try again from your dashboard.</p>
+            <p className="text-sm text-brand-ink/60">No payment was taken. You can try again from My Appointments before the payment deadline.</p>
           </>
         )}
 
@@ -80,10 +84,10 @@ function PaymentResult() {
         )}
 
         <Link
-          to="/dashboard"
+          to={result?.booking_id ? `/appointments?id=${result.booking_id}` : '/appointments'}
           className="inline-block mt-6 bg-brand-primary text-white text-sm font-medium px-5 py-2.5 rounded-full"
         >
-          Back to dashboard
+          Go to My Appointments
         </Link>
       </div>
     </div>

@@ -4,6 +4,7 @@ import {
   REQUEST_STATUS_META, PAYMENT_STATUS_LABEL, peso, credits, fmtDate, fmtDateTime, activationText,
 } from '../../utils/subscriptionStatus';
 import { API_URL, authHeader } from '../../config';
+import { confirmAction } from '../../utils/confirm';
 
 // Barangay-side details for one subscription request (upcoming or historical),
 // including the timeline and -- once approved -- the payment reference form.
@@ -82,7 +83,20 @@ function RequestDetailModal({ request, onClose, onChanged }) {
         )}
 
         {canSendPayment && (
-          <form onSubmit={sendPayment} className="mt-5 border border-brand-ink/10 rounded-xl p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              confirmAction({
+                title: 'Submit Payment Reference',
+                message: 'The administrator will check this reference against your payment before activating the plan.',
+                details: [{ label: 'Plan', value: request.plan_name }, { label: 'Amount', value: `₱${Number(request.price || 0).toLocaleString()}` }],
+                question: 'Are you sure the payment details are correct and you want to submit them?',
+                cancelLabel: 'Go Back', confirmLabel: 'Yes, Submit', tone: 'important',
+                onConfirm: () => sendPayment({ preventDefault() {} }),
+              });
+            }}
+            className="mt-5 border border-brand-ink/10 rounded-xl p-4"
+          >
             <p className="text-sm font-semibold">Send payment details</p>
             <p className="text-xs text-brand-ink/55 mt-0.5">
               Pay {peso(request.price)} through your usual LGU disbursement, then enter the official receipt or transfer reference here.

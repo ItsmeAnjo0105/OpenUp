@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { IconWind } from '@tabler/icons-react';
 import { API_URL } from '../config';
 import { MOOD_RESPONSES, MOOD_FACTORS, toneClasses } from '../utils/moodResponses';
+import { confirmAction } from '../utils/confirm';
 
 const BREATH_STEPS = ['Breathe in...', 'Hold...', 'Breathe out...', 'Hold...'];
 
@@ -149,7 +150,16 @@ function MoodResponse({ entry, userId, onTagsSaved }) {
         </div>
         {selectedTags.length > 0 && (
           <button
-            onClick={saveTags}
+            onClick={() => confirmAction({
+              title: 'Save What Affected Your Mood',
+              message: 'These factors will be added to today\'s mood check-in.',
+              details: [{ label: 'Factors', value: selectedTags.join(', ') }],
+              question: 'Are you sure you want to save these to today\'s check-in?',
+              cancelLabel: 'Go Back',
+              confirmLabel: 'Yes, Save',
+              tone: 'neutral',
+              onConfirm: saveTags,
+            })}
             disabled={saving}
             className="mt-3 text-xs font-medium px-3.5 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
           >

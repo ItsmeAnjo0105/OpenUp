@@ -21,6 +21,7 @@ import PsychologistTopBar from '../components/PsychologistTopBar';
 import InquiryChatPanel from '../components/InquiryChatPanel';
 import CounselingSession from '../CounselingSession';
 import { API_URL, authHeader, getStoredUser } from '../config';
+import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
 import { formatTimeRange } from '../utils/appointmentStatus';
 import {
@@ -515,7 +516,21 @@ function ResidentInquiries() {
                     )}
                     {detail && (
                       <button
-                        onClick={toggleResolved}
+                        onClick={() => confirmAction(detail.inquiry_status === 'resolved'
+                          ? {
+                            title: 'Reopen Inquiry',
+                            message: 'The inquiry moves back to your active list.',
+                            question: 'Are you sure you want to reopen this inquiry?',
+                            cancelLabel: 'Go Back', confirmLabel: 'Yes, Reopen', tone: 'neutral',
+                            onConfirm: toggleResolved,
+                          }
+                          : {
+                            title: 'Mark Inquiry as Resolved',
+                            message: 'The inquiry moves to Resolved. The resident can still message you, which reopens it.',
+                            question: 'Are you sure you want to mark this inquiry as resolved?',
+                            cancelLabel: 'Go Back', confirmLabel: 'Yes, Mark Resolved', tone: 'neutral',
+                            onConfirm: toggleResolved,
+                          })}
                         onMouseEnter={playHover}
                         disabled={resolving}
                         className="interactive flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 text-brand-ink/75 disabled:opacity-50"

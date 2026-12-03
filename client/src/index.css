@@ -361,3 +361,10 @@ textarea:focus-visible,
 
 /* Deliberately not gated behind prefers-reduced-motion: this page exists to
    demonstrate these effects for a capstone review, so they always run. */
+
+/* Edge/IE add their own show-password and clear buttons to inputs; OpenUp
+   password fields have their own eye toggle, so hide the browser ones. */
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}

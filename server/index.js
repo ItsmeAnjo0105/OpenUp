@@ -6888,20 +6888,57 @@ function issueLogin(user) {
   return { token, user: { user_id: user.user_id, name: user.name, email: user.email, role: user.role, barangay_id: user.barangay_id } };
 }
 
-async function sendVerificationEmail(email, name, code) {
-  if (!process.env.BREVO_API_KEY || !process.env.MAIL_FROM_EMAIL) {
-    if (isProductionHost()) return { error: 'Email verification is not set up on the server yet. Please contact the administrator.' };
+// purpose: 'signup' (verify a new account) or 'password_reset'.
+async function sendVerificationEmail(email, name, code, purpose = 'signup') {
+  const reset = purpose === 'password_reset';
+  const useMailjet = Boolean(process.env.MAILJET_API_KEY && process.env.MAILJET_SECRET_KEY);
+  if ((!useMailjet && !process.env.BREVO_API_KEY) || !process.env.MAIL_FROM_EMAIL) {
+    if (isProductionHost()) return { error: 'Email is not set up on the server yet. Please contact the administrator.' };
     // Local development without an email service: show the code in the server console.
-    console.log(`[signup] (no email service configured) verification code for ${email}: ${code}`);
+    console.log(`[${reset ? 'password-reset' : 'signup'}] (no email service configured) verification code for ${email}: ${code}`);
     return { ok: true, dev: true };
   }
   const html = `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;color:#1C2420">
     <h2 style="color:#2F5D50;margin-bottom:4px">OpenUp</h2>
     <p>Hi ${String(name || '').replace(/[<>&]/g, '')},</p>
-    <p>Use this code to verify your email and finish creating your OpenUp account:</p>
+    <p>${reset ? 'Use this code to reset your OpenUp password:' : 'Use this code to verify your email and finish creating your OpenUp account:'}</p>
     <p style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#2F5D50;margin:16px 0">${code}</p>
-    <p>This code expires in 5 minutes. If you didn't try to sign up, you can ignore this email.</p>
+    <p>This code expires in 5 minutes. ${reset ? "If you didn't ask to reset your password, you can ignore this email; your password stays the same." : "If you didn't try to sign up, you can ignore this email."}</p>
   </div>`;
+  const subject = reset ? `${code} is your OpenUp password reset code` : `${code} is your OpenUp verification code`;
+  const text = reset
+    ? `Your OpenUp password reset code is ${code}. It expires in 5 minutes. If you didn't ask for this, ignore this email.`
+    : `Your OpenUp verification code is ${code}. It expires in 5 minutes.`;
+  const fromName = process.env.MAIL_FROM_NAME || 'OpenUp';
+  if (useMailjet) {
+    // Mailjet Send API v3.1 (HTTPS, works on hosts that block SMTP ports).
+    try {
+      const auth = Buffer.from(`${process.env.MAILJET_API_KEY}:${process.env.MAILJET_SECRET_KEY}`).toString('base64');
+      const r = await fetch('https://api.mailjet.com/v3.1/send', {
+        method: 'POST',
+        headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          Messages: [{
+            From: { Email: process.env.MAIL_FROM_EMAIL, Name: fromName },
+            To: [{ Email: email, Name: name || email }],
+            Subject: subject,
+            TextPart: text,
+            HTMLPart: html,
+          }],
+        }),
+      });
+      const body = await r.json().catch(() => ({}));
+      const status = body?.Messages?.[0]?.Status;
+      if (!r.ok || status !== 'success') {
+        console.error('[signup] Mailjet send failed:', r.status, JSON.stringify(body).slice(0, 500));
+        return { error: 'We could not send the verification email. Please try again in a moment.' };
+      }
+      return { ok: true };
+    } catch (err) {
+      console.error('[signup] Mailjet send error:', err.message);
+      return { error: 'We could not send the verification email. Please try again in a moment.' };
+    }
+  }
   try {
     const r = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
@@ -6909,9 +6946,9 @@ async function sendVerificationEmail(email, name, code) {
       body: JSON.stringify({
         sender: { email: process.env.MAIL_FROM_EMAIL, name: process.env.MAIL_FROM_NAME || 'OpenUp' },
         to: [{ email, name: name || email }],
-        subject: `${code} is your OpenUp verification code`,
+        subject,
         htmlContent: html,
-        textContent: `Your OpenUp verification code is ${code}. It expires in 5 minutes.`,
+        textContent: text,
       }),
     });
     if (!r.ok) {
@@ -6933,10 +6970,66 @@ async function issueCode(email, name, payload) {
     expires_at: new Date(now + OTP_TTL_MS).toISOString(), last_sent_at: new Date(now).toISOString(),
   }], { onConflict: 'email' });
   if (error) return { error: /Registration_Verification/.test(error.message) ? 'Run db/registration_verification.sql to enable sign-up verification.' : error.message };
-  const sent = await sendVerificationEmail(email, name, code);
+  const sent = await sendVerificationEmail(email, name, code, payload?.purpose === 'password_reset' ? 'password_reset' : 'signup');
   if (sent.error) return { error: sent.error };
   return { ok: true, dev: sent.dev };
 }
+
+// ---------------------------------------------------------------------------
+// Forgot password: 6-digit code by email, then a new password.
+// OpenUp's passwords live in "User" (bcrypt), not in Firebase, so the reset
+// happens here. Pending resets reuse "Registration_Verification" with
+// payload.purpose = 'password_reset' (an email can't be both signing up and
+// resetting: sign-up needs an unused email, reset needs an existing account).
+// ---------------------------------------------------------------------------
+const isResetRow = (row) => row?.payload?.purpose === 'password_reset';
+
+// POST /auth/password/forgot  { email }
+// Always answers the same way whether or not the email is registered, so the
+// form can't be used to discover who has an account.
+app.post('/auth/password/forgot', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+  const generic = { ok: true, email, expires_in: OTP_TTL_MS / 1000, resend_in: OTP_RESEND_MS / 1000 };
+
+  const { data: users } = await supabase.from('User').select('user_id, name, status').ilike('email', email).limit(1);
+  const user = users?.[0];
+  if (!user || user.status === 'suspended' || user.status === 'rejected') return res.json(generic);
+
+  const { data: pending } = await supabase.from('Registration_Verification').select('last_sent_at, payload').eq('email', email).maybeSingle();
+  if (pending && isResetRow(pending)) {
+    const wait = OTP_RESEND_MS - (Date.now() - new Date(pending.last_sent_at).getTime());
+    if (wait > 0) return res.status(429).json({ error: `Please wait ${Math.ceil(wait / 1000)} seconds before requesting another code.`, retry_in: Math.ceil(wait / 1000) });
+  }
+  const r = await issueCode(email, user.name, { purpose: 'password_reset', user_id: user.user_id, name: user.name });
+  if (r.error) return res.status(503).json({ error: r.error });
+  res.json({ ...generic, ...(r.dev ? { dev_note: 'No email service configured: the code was printed in the server console.' } : {}) });
+});
+
+// POST /auth/password/reset  { email, code, new_password }
+app.post('/auth/password/reset', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code || '').trim();
+  if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code from your email.' });
+  const pw = passwordProblem(req.body?.new_password);
+  if (pw) return res.status(400).json({ error: pw });
+  const { data: pending } = await supabase.from('Registration_Verification').select('*').eq('email', email).maybeSingle();
+  if (!pending || !isResetRow(pending)) return res.status(404).json({ error: 'No password reset is waiting for this email. Please request a new code.' });
+  if (new Date(pending.expires_at).getTime() < Date.now()) return res.status(410).json({ error: 'This code has expired. Please request a new one.' });
+  if (pending.attempts >= OTP_MAX_ATTEMPTS) return res.status(429).json({ error: 'Too many incorrect attempts. Please request a new code.' });
+  const ok = crypto.timingSafeEqual(Buffer.from(otpHash(email, code)), Buffer.from(pending.code_hash));
+  if (!ok) {
+    await supabase.from('Registration_Verification').update({ attempts: pending.attempts + 1 }).eq('email', email);
+    const left = OTP_MAX_ATTEMPTS - pending.attempts - 1;
+    return res.status(400).json({ error: left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.` : 'Too many incorrect attempts. Please request a new code.' });
+  }
+  const hash = await bcrypt.hash(String(req.body.new_password), 10);
+  const { error } = await supabase.from('User').update({ password: hash }).eq('user_id', pending.payload.user_id);
+  if (error) return res.status(500).json({ error: friendlyDbError(error) });
+  await supabase.from('Registration_Verification').delete().eq('email', email);
+  await notifyUser(pending.payload.user_id, 'Password changed', 'Your OpenUp password was reset. If this wasn\'t you, contact the administrator right away.', null);
+  res.json({ ok: true });
+});
 
 // Old one-step sign-up: replaced by the verified flow below.
 app.post('/auth/signup', (req, res) => {
@@ -6977,7 +7070,7 @@ app.post('/auth/register/start', async (req, res) => {
 app.post('/auth/register/resend', async (req, res) => {
   const email = normalizeEmail(req.body?.email);
   const { data: pending } = await supabase.from('Registration_Verification').select('*').eq('email', email).maybeSingle();
-  if (!pending) return res.status(404).json({ error: 'No sign-up is waiting for this email. Please start again.' });
+  if (!pending || isResetRow(pending)) return res.status(404).json({ error: 'No sign-up is waiting for this email. Please start again.' });
   const wait = OTP_RESEND_MS - (Date.now() - new Date(pending.last_sent_at).getTime());
   if (wait > 0) return res.status(429).json({ error: `Please wait ${Math.ceil(wait / 1000)} seconds before requesting another code.`, retry_in: Math.ceil(wait / 1000) });
   const r = await issueCode(email, pending.payload?.name, pending.payload);
@@ -6991,7 +7084,7 @@ app.post('/auth/register/verify', async (req, res) => {
   const code = String(req.body?.code || '').trim();
   if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code from your email.' });
   const { data: pending } = await supabase.from('Registration_Verification').select('*').eq('email', email).maybeSingle();
-  if (!pending) return res.status(404).json({ error: 'No sign-up is waiting for this email. Please start again.' });
+  if (!pending || isResetRow(pending)) return res.status(404).json({ error: 'No sign-up is waiting for this email. Please start again.' });
   if (new Date(pending.expires_at).getTime() < Date.now()) return res.status(410).json({ error: 'This code has expired. Tap "Resend code" to get a new one.' });
   if (pending.attempts >= OTP_MAX_ATTEMPTS) return res.status(429).json({ error: 'Too many incorrect attempts. Tap "Resend code" to get a new one.' });
 

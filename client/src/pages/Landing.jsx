@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import RegisterFlow from '../components/auth/RegisterFlow';
-import GoogleButton from '../components/auth/GoogleButton';
-import { getGoogleIdToken, googleConfigured } from '../firebase';
+import LoginForm from '../components/auth/LoginForm';
 import heroPsychologist from '../assets/hero-psychologist.png';
-import { API_URL, dashboardPathForRole } from '../config';
+import { dashboardPathForRole } from '../config';
 
 // Small inline line-icon helper -- no icon library per the landing page spec.
 // Every icon below is a hand-drawn 24x24 stroke path.
@@ -225,68 +224,20 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
   // Set when "Continue with Google" finds no account yet: sign-up resumes at
   // the details step with the verified Google identity.
   const [googlePending, setGooglePending] = useState(null);
-  const [loginForm, setLoginForm] = useState({ email: '', password: '' });
-  const [error, setError] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
   const [notice, setNotice] = useState('');
-  const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-
   const switchMode = (next) => {
-    setError('');
     setNotice('');
     onModeChange(next);
   };
-
-  const handleLoginChange = (e) => setLoginForm({ ...loginForm, [e.target.name]: e.target.value });
 
   const finishLogin = (data) => {
     localStorage.setItem('openup_token', data.token);
     localStorage.setItem('openup_user', JSON.stringify(data.user));
     navigate(dashboardPathForRole(data.user.role));
   };
-
-  const handleGoogleLogin = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const idToken = await getGoogleIdToken();
-      const res = await fetch(`${API_URL}/auth/google`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_token: idToken }),
-      });
-      const data = await res.json();
-      if (!res.ok) { setError(data.error || 'Google sign-in failed.'); return; }
-      if (data.token) { finishLogin(data); return; }
-      // No OpenUp account yet: finish registration (role + barangay) first.
-      setGooglePending({ idToken, email: data.email, name: data.name });
-      onModeChange('signup');
-    } catch (err) {
-      if (!err.cancelled) setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(loginForm),
-      });
-      const data = await res.json();
-      if (!res.ok) { setError(data.error || 'Something went wrong. Try again.'); setLoading(false); return; }
-      finishLogin(data);
-    } catch {
-      setError('Could not reach the server. Check your connection.');
-      setLoading(false);
-    }
-  };
-
-  const inputClass = 'w-full border border-slate-200 rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600';
 
   return (
     <div className="bg-white rounded-2xl shadow-xl p-7 max-w-md">
@@ -305,9 +256,8 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
             onLoggedIn={finishLogin}
             onVerified={(email) => {
               setGooglePending(null);
-              setLoginForm({ email, password: '' });
+              setLoginEmail(email);
               setNotice('Email verified and account created. Log in to continue.');
-              setError('');
               onModeChange('login');
             }}
           />
@@ -317,41 +267,14 @@ function InlineAuthCard({ mode, onModeChange, onClose }) {
           </p>
         </>
       ) : (
-        <>
-          <h2 className="font-extrabold text-2xl text-slate-900">Welcome back</h2>
-          <p className="text-slate-500 text-sm mt-1 mb-5">Log in to continue.</p>
-
-          {notice && <p className="text-sm text-teal-700 bg-teal-50 rounded-lg px-3 py-2 mb-4">{notice}</p>}
-
-          <form onSubmit={handleLogin} className="space-y-3.5">
-            <div>
-              <label className="text-xs font-semibold text-slate-600 block mb-1">Email</label>
-              <input type="email" name="email" value={loginForm.email} onChange={handleLoginChange} required className={inputClass} />
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-slate-600 block mb-1">Password</label>
-              <input type="password" name="password" value={loginForm.password} onChange={handleLoginChange} required className={inputClass} />
-            </div>
-
-            {error && <p className="text-red-600 text-sm">{error}</p>}
-
-            <button type="submit" disabled={loading} className="lp-btn-lift w-full bg-teal-700 text-white py-2.5 rounded-full font-semibold hover:bg-teal-800 transition-colors disabled:opacity-60">
-              {loading ? 'Logging in...' : 'Log in'}
-            </button>
-          </form>
-
-          <div className="flex items-center gap-4 my-5">
-            <span className="flex-1 h-px bg-slate-200" />
-            <span className="text-xs font-medium text-slate-400">OR</span>
-            <span className="flex-1 h-px bg-slate-200" />
-          </div>
-          <GoogleButton label="Continue with Google" onClick={handleGoogleLogin} disabled={loading || !googleConfigured} />
-
-          <p className="text-sm text-slate-500 mt-5 text-center">
-            Don't have an account?{' '}
-            <button onClick={() => switchMode('signup')} className="text-teal-700 font-semibold">Sign up</button>
-          </p>
-        </>
+        <LoginForm
+          key={loginEmail || 'login'}
+          initialEmail={loginEmail}
+          notice={notice}
+          onLoggedIn={finishLogin}
+          onNeedsGoogleProfile={(g) => { setGooglePending(g); setNotice(''); onModeChange('signup'); }}
+          onSignup={() => switchMode('signup')}
+        />
       )}
     </div>
   );

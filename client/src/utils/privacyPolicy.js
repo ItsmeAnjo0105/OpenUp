@@ -7,6 +7,10 @@ export const POLICY_EFFECTIVE_DATE = 'December 1, 2026';
 export const CONSENT_STATEMENT =
   'I have read and understood the Privacy Policy and Consent. I voluntarily agree to the collection and processing of my personal information for the purposes explained above.';
 
+// Barangay Administrators agree to their own Privacy & Confidentiality Agreement.
+export const LGU_CONSENT_STATEMENT =
+  'I have read and understood the Barangay Administrator Privacy & Confidentiality Agreement. I will use resident information only for official barangay mental health programs, keep it confidential, and follow the responsibilities described above.';
+
 export const ROLE_LABEL = { resident: 'Resident', psychologist: 'Psychologist', lgu: 'Barangay (LGU) Administrator' };
 
 // Shown first, tailored to the person reading it.

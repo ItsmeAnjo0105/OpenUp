@@ -3,20 +3,21 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   IconShieldLock, IconShieldCheck, IconLock, IconFileCheck, IconAlertTriangle, IconUserCheck, IconUser,
   IconStethoscope, IconBuildingCommunity, IconFileText, IconLogout, IconMail, IconRefresh, IconInfoCircle,
-  IconArrowDown,
+  IconChartLine,
 } from '@tabler/icons-react';
 import { API_URL, authHeader, getStoredUser } from '../config';
 import {
-  SECTIONS, ROLE_SECTION, ROLE_LABEL, CONSENT_STATEMENT, CONTACT_TEXT, POLICY_EFFECTIVE_DATE,
+  SECTIONS, ROLE_SECTION, ROLE_LABEL, CONSENT_STATEMENT, LGU_CONSENT_STATEMENT, CONTACT_TEXT, POLICY_EFFECTIVE_DATE,
 } from '../utils/privacyPolicy';
+import PolicyContent from './PolicyContent';
+import { CONSENT_EVENT } from '../utils/consentEvents';
 
 // Roles that must consent (mirrors CONSENT_ROLES on the server).
 const CONSENT_ROLES = ['resident', 'psychologist', 'lgu'];
 // Pages anyone can open without consent.
-const PUBLIC_PATHS = ['/', '/login', '/signup', '/privacy-policy'];
-// Fired by main.jsx whenever the server answers CONSENT_REQUIRED, and by the
-// Profile page after consent is withdrawn.
-export const CONSENT_EVENT = 'openup:consent-changed';
+// Privacy Settings stays open so someone who declined or withdrew consent can
+// still request a copy or deletion of their data.
+const PUBLIC_PATHS = ['/', '/login', '/signup', '/privacy-policy', '/privacy-settings'];
 
 const SECTION_ICON = { privacy: IconLock, purpose: IconFileCheck, limits: IconAlertTriangle, rights: IconUserCheck };
 const ROLE_ICON = { resident: IconUser, psychologist: IconStethoscope, lgu: IconBuildingCommunity };
@@ -75,16 +76,27 @@ function Screen({ children }) {
 
 function ConsentModal({ role, info, onAgree, onDecline, busy, error }) {
   const [checked, setChecked] = useState(false);
-  const [atBottom, setAtBottom] = useState(true);
+  // The checkbox unlocks once the whole policy has been scrolled through.
+  const [readAll, setReadAll] = useState(false);
+  // Optional: residents may let psychologists they book see their mood
+  // check-ins and assessment results. Off unless they turn it on.
+  const [shareWellness, setShareWellness] = useState(Boolean(info.optional_consents?.share_wellness));
   const bodyRef = useRef(null);
   const roleSection = ROLE_SECTION[role];
   const RoleIcon = ROLE_ICON[role];
+  const policy = info.policy || {};
+  // Barangay Administrators get their own agreement once it is published
+  // (policy.audience === 'lgu'); its text already covers their role.
+  const lguAgreement = role === 'lgu' && policy.audience === 'lgu';
+  const effective = policy.effective_date
+    ? new Date(`${policy.effective_date}T00:00:00`).toLocaleDateString('en-PH', { dateStyle: 'long' })
+    : POLICY_EFFECTIVE_DATE;
 
   const measure = () => {
     const el = bodyRef.current;
-    if (el) setAtBottom(el.scrollTop + el.clientHeight >= el.scrollHeight - 8);
+    if (el && el.scrollTop + el.clientHeight >= el.scrollHeight - 12) setReadAll(true);
   };
-  // Show the "scroll down" arrow when the policy text is taller than the box.
+  // Short enough to fit without scrolling counts as read.
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return undefined;
@@ -102,24 +114,32 @@ function ConsentModal({ role, info, onAgree, onDecline, busy, error }) {
         {/* Header */}
         <div className="shrink-0 px-5 sm:px-8 pt-5 sm:pt-7">
           <Logo />
-          <h2 id="consent-title" className="font-semibold text-2xl sm:text-[28px] text-brand-ink mt-5">Your Privacy Matters to Us</h2>
+          <h2 id="consent-title" className="font-semibold text-2xl sm:text-[28px] text-brand-ink mt-5">{lguAgreement ? 'Barangay Administrator Privacy & Confidentiality Agreement' : 'Your Privacy Matters to Us'}</h2>
           <p className="text-sm sm:text-base text-brand-ink/60 mt-2 leading-relaxed">
-            Before continuing, please review how OpenUp collects, uses, and protects your personal information.
+            {lguAgreement
+              ? 'Before entering the Barangay Dashboard, please read what resident information you can access, what you must protect, and the limits of your role.'
+              : 'Before continuing, please review how OpenUp collects, uses, and protects your personal information.'}
           </p>
           <p className="text-xs text-brand-ink/40 mt-1.5">
-            {ROLE_LABEL[role]} · Privacy Policy version {info.current_version} · Effective {POLICY_EFFECTIVE_DATE}
+            {ROLE_LABEL[role]} · {lguAgreement ? 'Agreement' : 'Privacy Policy'} version {info.current_version} · Effective {effective}
           </p>
           <div className="border-t border-brand-ink/10 mt-5" />
         </div>
 
         {/* Scrollable policy text */}
         <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div ref={bodyRef} onScroll={measure} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-8 py-5 space-y-6">
+          <div
+            ref={bodyRef} onScroll={measure} tabIndex={0} aria-label="Privacy Policy text"
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-8 py-5 space-y-6 focus:outline-none"
+          >
             {info.outdated && (
-              <p className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-2xl p-3">
+              <div className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-2xl p-3">
                 <IconInfoCircle size={17} className="shrink-0 mt-0.5" />
-                Our Privacy Policy has been updated since you last agreed. Please review it and give your consent again to continue.
-              </p>
+                <div>
+                  <p>Our Privacy Policy has been updated since you last agreed. Please review it and give your consent again to continue.</p>
+                  {policy.summary_of_changes && <p className="mt-1.5 text-amber-900/80"><span className="font-medium">What changed:</span> {policy.summary_of_changes}</p>}
+                </div>
+              </div>
             )}
             {info.status === 'withdrawn' && (
               <p className="flex items-start gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-2xl p-3">
@@ -127,41 +147,55 @@ function ConsentModal({ role, info, onAgree, onDecline, busy, error }) {
                 You withdrew your consent{info.updated_at ? ` on ${fmtDate(info.updated_at)}` : ''}. To use OpenUp again, please review and agree below.
               </p>
             )}
-            {SECTIONS.map((sec) => <Section key={sec.key} icon={SECTION_ICON[sec.key]} {...sec} />)}
-            {roleSection && <Section icon={RoleIcon} title={roleSection.title} intro={roleSection.intro} points={roleSection.points} />}
+            {roleSection && !lguAgreement && <Section icon={RoleIcon} title={roleSection.title} intro={roleSection.intro} points={roleSection.points} />}
+            {policy.content
+              ? <PolicyContent content={policy.content} />
+              : SECTIONS.map((sec) => <Section key={sec.key} icon={SECTION_ICON[sec.key]} {...sec} />)}
+            {role === 'resident' && info.optional_consents && (
+              <div className="rounded-2xl border border-brand-ink/10 bg-brand-bg/60 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wide text-brand-ink/50">Optional</p>
+                <label className="flex items-start gap-3 mt-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox" checked={shareWellness} onChange={(e) => setShareWellness(e.target.checked)}
+                    className="mt-1 w-4.5 h-4.5 shrink-0 accent-brand-primary cursor-pointer"
+                  />
+                  <span className="text-sm text-brand-ink leading-relaxed">
+                    <span className="flex items-center gap-1.5 font-medium"><IconChartLine size={16} className="text-brand-primary" /> Share my wellness data with my psychologists</span>
+                    <span className="block text-brand-ink/60 mt-0.5">
+                      Psychologists you book can see your mood check-ins and assessment results to support your care. You can use OpenUp without this and change it anytime in Privacy Settings.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
             <div className="border-t border-brand-ink/10 pt-5">
               <a
-                href="/privacy-policy" target="_blank" rel="noopener noreferrer"
+                href={lguAgreement ? '/privacy-policy?for=lgu' : '/privacy-policy'} target="_blank" rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 text-base font-medium text-brand-primary underline underline-offset-4 hover:text-brand-primary-dark"
               >
-                <IconFileText size={19} className="shrink-0" /> Read Full Privacy Policy
+                <IconFileText size={19} className="shrink-0" /> {lguAgreement ? 'Open the full agreement in a new tab' : 'Read Full Privacy Policy'}
               </a>
             </div>
           </div>
-          {!atBottom && (
-            <button
-              type="button" aria-label="Scroll down to read more"
-              onClick={() => bodyRef.current?.scrollBy({ top: bodyRef.current.clientHeight * 0.8, behavior: 'smooth' })}
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 w-11 h-11 rounded-full bg-white shadow-lg border border-brand-ink/10 flex items-center justify-center text-brand-ink hover:bg-brand-bg"
-            >
-              <IconArrowDown size={20} />
-            </button>
-          )}
         </div>
 
         {/* Fixed footer: consent checkbox and actions */}
         <div className="relative z-10 shrink-0 px-5 sm:px-8 pt-4 pb-5 sm:pb-6 border-t border-brand-ink/10 bg-white">
-          <label className="flex items-start gap-3 cursor-pointer select-none">
+          <label className={`flex items-start gap-3 select-none ${readAll ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
             <input
-              type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)}
-              className="mt-1 w-4.5 h-4.5 shrink-0 accent-brand-primary cursor-pointer"
+              type="checkbox" checked={checked} disabled={!readAll} onChange={(e) => setChecked(e.target.checked)}
+              aria-describedby={readAll ? undefined : 'consent-read-hint'}
+              className="mt-1 w-4.5 h-4.5 shrink-0 accent-brand-primary cursor-pointer disabled:cursor-not-allowed"
             />
-            <span className="text-sm font-medium text-brand-ink leading-relaxed">{CONSENT_STATEMENT}</span>
+            <span className="text-sm font-medium text-brand-ink leading-relaxed">{lguAgreement ? LGU_CONSENT_STATEMENT : CONSENT_STATEMENT}</span>
           </label>
+          {!readAll && (
+            <p id="consent-read-hint" className="text-xs text-brand-ink/50 mt-2 ml-7.5">Scroll to the end of the policy to continue.</p>
+          )}
           {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
           <div className="flex flex-col gap-3 mt-4">
             <button
-              type="button" onClick={onAgree} disabled={!checked || busy}
+              type="button" onClick={() => onAgree({ share_wellness: shareWellness })} disabled={!checked || !readAll || busy}
               className="w-full text-base font-semibold py-3.5 rounded-2xl bg-brand-primary text-white hover:bg-brand-primary-dark transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {busy ? 'Saving…' : 'Agree & Continue'}
@@ -179,7 +213,7 @@ function ConsentModal({ role, info, onAgree, onDecline, busy, error }) {
   );
 }
 
-function DeclinedScreen({ onReview, onLogout }) {
+function DeclinedScreen({ onReview, onLogout, role }) {
   return (
     <Screen>
       <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl p-6 sm:p-8 flex flex-col justify-center text-center">
@@ -189,9 +223,9 @@ function DeclinedScreen({ onReview, onLogout }) {
         </span>
         <h2 className="font-display text-xl font-semibold mt-4">Consent is required to continue</h2>
         <p className="text-sm text-brand-ink/70 mt-2 leading-relaxed">
-          OpenUp needs your consent to collect and process your information before you can use its services,
-          including mood check-ins, journals, counseling and messages. Your choice has been recorded and no
-          further information will be collected.
+          {role === 'lgu'
+            ? 'You need to agree to the Barangay Administrator Privacy & Confidentiality Agreement before you can open the Barangay Dashboard or any resident information. Your choice has been recorded.'
+            : 'OpenUp needs your consent to collect and process your information before you can use its services, including mood check-ins, journals, counseling and messages. Your choice has been recorded and no further information will be collected.'}
         </p>
         <p className="flex items-start gap-2 text-left text-xs text-brand-ink/60 bg-brand-bg rounded-2xl p-3 mt-4">
           <IconMail size={15} className="shrink-0 mt-0.5" /> {CONTACT_TEXT}
@@ -200,6 +234,9 @@ function DeclinedScreen({ onReview, onLogout }) {
           <button onClick={onReview} className="text-sm font-semibold py-3 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark">
             Review Privacy &amp; Consent again
           </button>
+          <a href="/privacy-settings" className="text-sm font-medium py-3 rounded-full border border-brand-ink/20 hover:bg-brand-ink/5">
+            Request a copy or deletion of my data
+          </a>
           <button onClick={onLogout} className="inline-flex items-center justify-center gap-1.5 text-sm font-medium py-3 rounded-full border border-brand-ink/20 hover:bg-brand-ink/5">
             <IconLogout size={16} /> Log out
           </button>
@@ -268,14 +305,18 @@ function PrivacyConsentGate({ children }) {
     navigate('/', { state: { authMode: 'login' } });
   };
 
-  const decide = async (decision) => {
+  const decide = async (decision, optional) => {
     setBusy(true);
     setError('');
     try {
       const res = await fetch(`${API_URL}/consent/me`, {
         method: 'POST',
         headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision, policy_version: current.info.current_version }),
+        body: JSON.stringify({
+          decision,
+          policy_version: current.info.current_version,
+          ...(optional && user.role === 'resident' ? { optional_consents: optional } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -312,13 +353,13 @@ function PrivacyConsentGate({ children }) {
   }
 
   if (current.phase === 'declined' && !reviewing) {
-    return <DeclinedScreen onReview={() => { setError(''); setReviewing(true); }} onLogout={logout} />;
+    return <DeclinedScreen role={user.role} onReview={() => { setError(''); setReviewing(true); }} onLogout={logout} />;
   }
 
   return (
     <ConsentModal
       role={user.role} info={current.info} busy={busy} error={error}
-      onAgree={() => decide('accepted')} onDecline={() => decide('declined')}
+      onAgree={(optional) => decide('accepted', optional)} onDecline={() => decide('declined')}
     />
   );
 }

@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Layout from '../components/Layout';
-import { API_URL } from '../config';
+import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
 
 const SCALE = [
@@ -80,6 +80,42 @@ const BAND_COPY = {
 
 const SECTION_LABELS = { mood: 'Mood', anxiety: 'Anxiety', stress: 'Stress & Coping' };
 const SECTION_MAX_SCORE = 15; // 5 items × 0-3 each
+const bandOf = (score) => (score >= 10 ? 'elevated' : score >= 5 ? 'moderate' : 'low');
+const BAND_PILL = { low: 'bg-emerald-50 text-emerald-800', moderate: 'bg-amber-50 text-amber-800', elevated: 'bg-rose-50 text-rose-800' };
+
+// The resident's own earlier results, newest first (GET /assessment/me).
+function PreviousResults() {
+  const [rows, setRows] = useState(null);
+  useEffect(() => {
+    fetch(`${API_URL}/assessment/me`, { headers: authHeader() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setRows(Array.isArray(d) ? d : []))
+      .catch(() => setRows([]));
+  }, []);
+  if (!rows || rows.length === 0) return null;
+  return (
+    <div className="max-w-md mx-auto bg-brand-surface rounded-2xl shadow-sm p-6 mt-4">
+      <h2 className="font-display text-lg font-semibold">Your previous check-ins</h2>
+      <p className="text-xs text-brand-ink/50 mt-0.5">Only you can see this list. Scores are out of {SECTION_MAX_SCORE}.</p>
+      <ul className="mt-3 divide-y divide-brand-ink/10">
+        {rows.map((r) => (
+          <li key={r.result_id} className="py-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-medium">{new Date(r.created_at).toLocaleDateString('en-PH', { dateStyle: 'medium' })}</p>
+              <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full ${BAND_PILL[r.overall_band] || BAND_PILL.low}`}>
+                {BAND_COPY[r.overall_band]?.label || r.overall_band}
+              </span>
+            </div>
+            <p className="text-xs text-brand-ink/60 mt-1">
+              {[['Mood', r.mood_score], ['Anxiety', r.anxiety_score], ['Stress', r.stress_score]]
+                .map(([label, score]) => `${label} ${score} (${bandOf(score)})`).join(' · ')}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 function Assessment() {
   const [step, setStep] = useState('intro'); // intro | consent | form | results
@@ -148,6 +184,7 @@ function Assessment() {
             Start check-in
           </button>
         </div>
+        <PreviousResults />
       </Layout>
     );
   }
@@ -171,9 +208,10 @@ function Assessment() {
             <div>
               <p className="font-medium text-brand-ink">Who can see your answers</p>
               <p className="text-brand-ink/60">
-                You, and any psychologist you've had (or currently have) a booking with — they can
-                see your check-in history to prepare for your session. No admin, LGU account, or
-                other psychologist can view it.
+                You. Psychologists you've booked can see your results only if you turn on
+                "Share my wellness data with my psychologists" in{' '}
+                <Link to="/privacy-settings" className="underline">Privacy Settings</Link>. No admin,
+                barangay (LGU) account, or other psychologist can view your answers.
               </p>
             </div>
             <div>
@@ -318,8 +356,8 @@ function Assessment() {
         </div>
         <h1 className="font-display text-2xl font-semibold">Thank you for checking in</h1>
         <p className="text-brand-ink/60 text-sm">
-          Your responses have been saved. It's not a diagnosis -- your psychologist (if you have a
-          booking with one) can see this history to prepare for your session; no one else can.
+          Your responses have been saved. It's not a diagnosis. Your psychologist can see this
+          history only if you share your wellness data with them in Privacy Settings; no one else can.
         </p>
 
         <div className="bg-brand-primary/10 rounded-2xl p-5 text-left flex items-center justify-between">

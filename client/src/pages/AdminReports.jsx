@@ -5,6 +5,7 @@ import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import { exportReport } from '../utils/reportExport';
 
 function downloadPlatformReportCsv(report) {
   const rows = [
@@ -135,7 +136,7 @@ function AdminReports() {
               <IconChartBar size={16} className="text-brand-primary" /> Platform analytics
             </h2>
             <button
-              onClick={() => { playClick(); downloadPlatformReportCsv(platformReport); }}
+              onClick={() => { playClick(); exportReport({ report: 'admin-platform-csv', label: 'platform report (CSV)', run: () => downloadPlatformReportCsv(platformReport) }); }}
               onMouseEnter={playHover}
               className="interactive flex items-center gap-1.5 text-xs font-medium px-3.5 py-1.5 rounded-full bg-brand-primary text-white"
             >
@@ -199,7 +200,7 @@ function AdminReports() {
         <div className="flex items-center justify-between gap-3 mb-1">
           <h2 className="font-display text-base font-semibold">Accomplishment report</h2>
           <button
-            onClick={() => { playClick(); downloadAccomplishmentCsv(accBarangayId ? accReport.filter((r) => String(r.barangay_id) === accBarangayId) : accReport); }}
+            onClick={() => { playClick(); exportReport({ report: 'admin-accomplishment-csv', label: 'accomplishment report (CSV)', run: () => downloadAccomplishmentCsv(accBarangayId ? accReport.filter((r) => String(r.barangay_id) === accBarangayId) : accReport) }); }}
             onMouseEnter={playHover}
             disabled={accReport.length === 0}
             className="interactive flex items-center gap-1.5 text-xs font-medium px-3.5 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-40"
@@ -306,7 +307,11 @@ function AdminReports() {
               return (
                 <div key={b.barangay_id} className={`rounded-xl px-2 py-3 text-center ${style.bg} ${style.text}`}>
                   <p className="text-[11px] font-medium leading-tight truncate">{b.name}</p>
-                  <p className="text-[10px] opacity-70 mt-0.5">{b.high_risk_count}/{b.resident_count}</p>
+                  <p className="text-[10px] opacity-70 mt-0.5">
+                    {b.suppressed
+                      ? `Too few to rate (<${b.min_group_size} monitored)`
+                      : b.monitored_count === 0 ? `No data · ${b.resident_count} registered` : `${b.high_risk_count} of ${b.monitored_count} monitored flagged`}
+                  </p>
                 </div>
               );
             })}

@@ -189,7 +189,9 @@ function PsychologistClientDetail() {
           <div>
             <h1 className="font-display text-xl font-semibold">{client.name}</h1>
             <div className="flex flex-wrap gap-1.5 mt-1.5">
-              {recentMoodLabels.length === 0 ? (
+              {data.wellness_shared === false ? (
+                <span className="text-xs text-brand-ink/40">Wellness data not shared by this client</span>
+              ) : recentMoodLabels.length === 0 ? (
                 <span className="text-xs text-brand-ink/40">No mood check-ins yet</span>
               ) : (
                 recentMoodLabels.map((label) => (
@@ -203,6 +205,13 @@ function PsychologistClientDetail() {
         </div>
         <PsychologistTopBar />
       </div>
+
+      {data.wellness_shared === false && (
+        <p className="text-sm text-brand-ink/70 bg-brand-surface border border-brand-ink/10 rounded-2xl p-4 mb-6">
+          This client has not turned on sharing of their mood check-ins and assessment results, so they are hidden.
+          Residents control this in their Privacy Settings. Session history is still shown below.
+        </p>
+      )}
 
       <div className="grid grid-cols-3 gap-4 mb-6">
         <div className="bg-brand-surface rounded-2xl shadow-sm p-4 text-center">

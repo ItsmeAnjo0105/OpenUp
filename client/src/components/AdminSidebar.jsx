@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { API_URL, authHeader } from '../config';
+import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 
@@ -17,6 +17,8 @@ const items = [
   { label: 'AI Management', path: '/admin/ai-management', icon: '🤖', color: 'bg-rose-400/20' },
   { label: 'Reports', path: '/admin/reports', icon: '📊', color: 'bg-amber-400/20' },
   { label: 'Announcements', path: '/admin/announcements', icon: '📢', color: 'bg-orange-400/20' },
+  { label: 'Privacy', path: '/admin/privacy', icon: '🔒', color: 'bg-slate-400/20' },
+  { label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-yellow-400/20' },
   { label: 'Settings', path: '/admin/settings', icon: '⚙️', color: 'bg-brand-ink/10' },
 ];
 
@@ -24,14 +26,7 @@ function AdminSidebar({ user, sidebarOpen, setSidebarOpen }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
-  const [unreadCount, setUnreadCount] = useState(0);
-
-  useEffect(() => {
-    fetch(`${API_URL}/notifications`, { headers: authHeader() })
-      .then((res) => res.json())
-      .then((data) => { if (Array.isArray(data)) setUnreadCount(data.filter((n) => !n.read).length); })
-      .catch(() => {});
-  }, []);
+  const unreadCount = useUnreadCount();
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {

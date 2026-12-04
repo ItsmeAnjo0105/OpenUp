@@ -1,41 +1,97 @@
 import { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { IconHistory, IconPlus, IconTrash, IconX } from '@tabler/icons-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { IconHistory, IconPlus, IconTrash, IconX, IconInfoCircle, IconArrowUpRight, IconSearch } from '@tabler/icons-react';
+import { confirmAction } from '../utils/confirm';
 import Layout from '../components/Layout';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 
-const GREETING = { role: 'assistant', content: "Hi, I'm here with you. What's on your mind today?" };
+const GREETING = { role: 'assistant', content: "Hi, I'm here with you. You can tell me how you're feeling, or ask me about your OpenUp, like your mood this week or your next appointment. You can talk to me in English, Filipino, or Bisaya." };
 const fmtDate = (d) => new Date(d).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
 
+// Tapping a chip sets how the companion should respond and sends its starter
+// message right away, so the person doesn't have to find the words first.
 const PREFERENCES = [
-  { value: 'listen', label: 'Just listen' },
-  { value: 'advice', label: 'I need advice' },
-  { value: 'understand', label: 'Help me understand my feelings' },
-  { value: 'calm', label: 'Help me calm down' },
+  { value: 'listen', label: 'Just listen', message: "I just need someone to listen to me right now." },
+  { value: 'advice', label: 'I need advice', message: "I'm dealing with something and I could use some advice." },
+  { value: 'understand', label: 'Help me understand my feelings', message: "Can you help me understand what I'm feeling right now?" },
+  { value: 'calm', label: 'Help me calm down', message: "I'm feeling overwhelmed. Can you help me calm down?" },
 ];
 
 // The companion is told not to use markdown (see COMPANION_SYSTEM_PROMPT), but
 // this is a safety net for whatever slips through anyway: splits into
 // paragraph/list-item lines and turns any stray **bold** into real emphasis,
 // instead of showing literal asterisks and a wall of run-together text.
+// The assistant may link to OpenUp pages as [Label](/path); the server already
+// strips any link that isn't a real resident page, and only in-app paths are
+// rendered as links here.
+const isInAppPath = (p) => /^\/[a-z0-9\-/]*$/i.test(p) && !p.startsWith('//');
+
+function formatInline(text, keyPrefix) {
+  return text.split(/(\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\))/g).filter(Boolean).map((part, j) => {
+    const key = `${keyPrefix}-${j}`;
+    if (part.startsWith('**') && part.endsWith('**')) return <strong key={key} className="font-semibold">{part.slice(2, -2)}</strong>;
+    const link = part.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+    if (link) {
+      return isInAppPath(link[2]) ? (
+        <Link key={key} to={link[2]} className="inline-flex items-center gap-0.5 font-medium text-brand-primary underline underline-offset-2 hover:text-brand-primary-dark">
+          {link[1]}<IconArrowUpRight size={13} className="shrink-0" />
+        </Link>
+      ) : <span key={key}>{link[1]}</span>;
+    }
+    return <span key={key}>{part}</span>;
+  });
+}
+
 function formatCompanionMessage(content) {
-  const lines = content.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const lines = String(content || '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
   return lines.map((line, i) => {
-    const isListItem = /^(\d+[.)]|[-•])\s+/.test(line);
-    const parts = line.split(/(\*\*[^*]+\*\*)/g).filter(Boolean).map((part, j) => (
-      part.startsWith('**') && part.endsWith('**')
-        ? <strong key={j} className="font-semibold">{part.slice(2, -2)}</strong>
-        : <span key={j}>{part}</span>
-    ));
+    const bullet = line.match(/^[-•]\s+(.*)$/);
+    if (bullet) {
+      return (
+        <p key={i} className="flex gap-2">
+          <span className="mt-2 w-1 h-1 rounded-full bg-brand-primary/70 shrink-0" />
+          <span>{formatInline(bullet[1], i)}</span>
+        </p>
+      );
+    }
+    const isListItem = /^\d+[.)]\s+/.test(line);
     return (
       <p key={i} className={isListItem ? 'pl-3 -indent-3' : ''}>
-        {parts}
+        {formatInline(line, i)}
       </p>
     );
   });
 }
+
+// What the assistant looked up, shown under its reply ("Checked: your appointments").
+const CHECKED_LABEL = {
+  get_mood_summary: 'your mood check-ins',
+  get_appointments: 'your appointments',
+  get_assessment_results: 'your assessment results',
+  get_journal: 'your journal',
+  get_notifications: 'your notifications',
+  get_messages_status: 'your messages',
+  get_care_credits: 'your Care Credits',
+  find_psychologists: 'available psychologists',
+  get_group_sessions: 'group sessions',
+  get_resources: 'wellness resources',
+};
+
+// Quick questions about the resident's own OpenUp; tapping one sends it.
+const QUICK_QUESTIONS = [
+  { label: 'Summarize my mood this week', message: 'Can you summarize my mood this week?' },
+  { label: 'Check my schedule today', message: 'Do I have any appointments today?' },
+  { label: 'When is my next appointment?', message: 'When is my next appointment?' },
+  { label: 'Explain my latest assessment', message: 'Can you explain my latest assessment result?' },
+  { label: 'Show my recent mood history', message: 'Show my mood history for the last 7 days.' },
+  { label: 'Where can I find my journal?', message: 'Where can I find my journal?' },
+  { label: 'Help me book counseling', message: 'How do I book a counseling session?' },
+  { label: 'Show my notifications', message: 'Do I have any new notifications?' },
+  { label: 'Give me a calming exercise', message: 'Can you give me a calming exercise?', preference: 'calm' },
+];
+const RECORDS_HINT = /appointment|schedule|sched|session|mood|emotion|assessment|journal|notification|message|inquir|credit|book|summar|history|naa ba|may .*ba|unsaon|saan|asa/i;
 
 function CrisisCompanion() {
   const [messages, setMessages] = useState([GREETING]);
@@ -57,6 +113,7 @@ function CrisisCompanion() {
   const [historyError, setHistoryError] = useState('');
   const [loadingConversation, setLoadingConversation] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const [aiAllowed, setAiAllowed] = useState(null);
   const bottomRef = useRef(null);
   const navigate = useNavigate();
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
@@ -64,6 +121,14 @@ function CrisisCompanion() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  // null = not set up on the server (treated as allowed); true/false otherwise.
+  useEffect(() => {
+    fetch(`${API_URL}/consent/me`, { headers: authHeader() })
+      .then((res) => res.json())
+      .then((data) => setAiAllowed(data?.optional_consents ? Boolean(data.optional_consents.ai_companion) : null))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!crisisDetected || !user) return;
@@ -95,24 +160,69 @@ function CrisisCompanion() {
     }
   };
 
-  const handleSend = async (e) => {
-    e.preventDefault();
-    if (!input.trim()) return;
+  // The companion sends messages to an AI service, so it needs the user's
+  // separate "AI Crisis Companion" permission, asked the first time they write.
+  const askAiConsent = () => confirmAction({
+    title: 'Before you chat with the AI Crisis Companion',
+    message: 'The companion is an automated, AI-assisted tool. It is not a licensed psychologist and does not replace professional care or emergency services.',
+    details: [
+      { label: 'Your messages', value: 'Sent to an AI service to generate replies, and saved to your account so you can return to them. You can delete conversations anytime.' },
+      { label: 'Your OpenUp records', value: 'When you ask about them (e.g. your mood this week or next appointment), only the records needed to answer are looked up from your own account and sent to the AI service.' },
+      { label: 'Who sees them', value: 'Only you. Psychologists and barangay staff cannot read your conversations.' },
+      { label: 'If you may be in danger', value: 'The companion shows crisis hotlines and offers to connect you with an available psychologist.' },
+    ],
+    question: 'Allow your messages to be processed by the AI service? You can turn this off later in Privacy Settings.',
+    confirmLabel: 'Allow and continue',
+    cancelLabel: 'Not now',
+    tone: 'important',
+    onConfirm: async () => {
+      try {
+        const res = await fetch(`${API_URL}/consent/me/optional`, {
+          method: 'PATCH',
+          headers: { ...authHeader(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: 'ai_companion', value: true }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) return { error: data.error || 'Could not save your choice.' };
+        setAiAllowed(true);
+        return undefined;
+      } catch {
+        return { error: 'Could not reach the server.' };
+      }
+    },
+  });
 
-    const newMessages = [...messages, { role: 'user', content: input }];
+  // fromInput: the text came from the input box (clear it on send, restore it
+  // if the AI permission turns out to be missing).
+  const sendMessage = async (text, pref, fromInput) => {
+    if (!text.trim() || sending) return;
+    if (aiAllowed === false && !(await askAiConsent())) return;
+
+    const newMessages = [...messages, { role: 'user', content: text }];
     setMessages(newMessages);
-    setInput('');
+    if (fromInput) setInput('');
     setSending(true);
 
     try {
       const res = await fetch(`${API_URL}/crisis-companion/chat`, {
         method: 'POST',
         headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: input, history: newMessages, conversation_id: conversationId, preference }),
+        body: JSON.stringify({ message: text, history: newMessages, conversation_id: conversationId, preference: pref }),
       });
       const data = await res.json();
+      if (data.code === 'AI_CONSENT_REQUIRED') {
+        // Permission was turned off elsewhere: put the message back and ask.
+        setMessages(messages);
+        if (fromInput) setInput(text);
+        setAiAllowed(false);
+        return;
+      }
 
-      setMessages([...newMessages, { role: 'assistant', content: data.reply }]);
+      if (!res.ok || !data.reply) {
+        setMessages([...newMessages, { role: 'assistant', content: "Sorry, I couldn't respond just now. Please try again in a moment." }]);
+        return;
+      }
+      setMessages([...newMessages, { role: 'assistant', content: data.reply, checked: data.checked || [] }]);
       if (data.crisis_detected) setCrisisDetected(true);
       if (data.conversation_id) setConversationId(data.conversation_id);
     } catch {
@@ -120,6 +230,17 @@ function CrisisCompanion() {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleSend = (e) => {
+    e.preventDefault();
+    sendMessage(input, preference, true);
+  };
+
+  const handlePreference = (p) => {
+    playClick();
+    setPreference(p.value);
+    sendMessage(p.message, p.value, false);
   };
 
   const startNewConversation = () => {
@@ -255,9 +376,16 @@ function CrisisCompanion() {
             </button>
           </div>
         </div>
-        <p className="text-brand-ink/60 text-sm mb-4">
+        <p className="text-brand-ink/60 text-sm">
           A private, judgment-free space to talk. Not a replacement for professional care.
           {loadingConversation && <span className="text-brand-ink/40"> Loading conversation...</span>}
+        </p>
+        <p className="flex items-start gap-1.5 text-xs text-brand-ink/50 mt-1.5 mb-4">
+          <IconInfoCircle size={14} className="shrink-0 mt-px" />
+          <span>
+            AI-assisted, not a licensed psychologist. Your messages, and any of your OpenUp records it checks to answer you, are processed by an AI service. Conversations are saved to your account; only you can read them.
+            In an emergency, call 911. <a href="/privacy-settings" className="underline hover:text-brand-ink/70">Privacy Settings</a>
+          </span>
         </p>
 
         {crisisDetected && (
@@ -343,9 +471,28 @@ function CrisisCompanion() {
                   : 'bg-brand-surface shadow-sm text-brand-ink/80 rounded-bl-md'
               }`}>
                 {m.role === 'assistant' ? formatCompanionMessage(m.content) : m.content}
+                {m.role === 'assistant' && m.checked?.length > 0 && (
+                  <p className="flex items-center gap-1 text-[11px] text-brand-ink/45 pt-1">
+                    <IconSearch size={12} className="shrink-0" />
+                    Checked {m.checked.map((k) => CHECKED_LABEL[k] || 'your records').join(', ')}
+                  </p>
+                )}
               </div>
             </div>
           ))}
+          {sending && (
+            <div className="flex items-end gap-2 justify-start" role="status" aria-live="polite">
+              <span className="w-7 h-7 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center text-sm shrink-0">💚</span>
+              <div className="px-4 py-3 rounded-2xl rounded-bl-md bg-brand-surface shadow-sm text-sm text-brand-ink/55 flex items-center gap-2">
+                <span className="flex gap-1" aria-hidden="true">
+                  <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.3s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.15s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce" />
+                </span>
+                {RECORDS_HINT.test(messages[messages.length - 1]?.content || '') ? 'Checking your records…' : 'Thinking…'}
+              </div>
+            </div>
+          )}
           <div ref={bottomRef} />
         </div>
 
@@ -376,9 +523,11 @@ function CrisisCompanion() {
             <button
               key={p.value}
               type="button"
-              onClick={() => { playClick(); setPreference((prev) => (prev === p.value ? null : p.value)); }}
+              onClick={() => handlePreference(p)}
+              disabled={sending}
+              title={`Send: "${p.message}"`}
               onMouseEnter={playHover}
-              className={`interactive text-[11px] font-medium px-3 py-1.5 rounded-full border ${
+              className={`interactive text-[11px] font-medium px-3 py-1.5 rounded-full border disabled:opacity-50 disabled:cursor-not-allowed ${
                 preference === p.value
                   ? 'bg-brand-primary text-white border-brand-primary'
                   : 'border-brand-ink/15 text-brand-ink/60'
@@ -389,11 +538,26 @@ function CrisisCompanion() {
           ))}
         </div>
 
+        <div className="flex gap-1.5 mb-2.5 overflow-x-auto pb-1 chat-scroll" aria-label="Suggested questions">
+          {QUICK_QUESTIONS.map((q) => (
+            <button
+              key={q.label}
+              type="button"
+              onClick={() => { playClick(); if (q.preference) setPreference(q.preference); sendMessage(q.message, q.preference || preference, false); }}
+              disabled={sending}
+              onMouseEnter={playHover}
+              className="interactive shrink-0 text-[11px] font-medium px-3 py-1.5 rounded-full bg-brand-primary/8 text-brand-primary border border-brand-primary/15 hover:bg-brand-primary/15 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              {q.label}
+            </button>
+          ))}
+        </div>
+
         <form onSubmit={handleSend} className="flex gap-2">
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Type how you're feeling..."
+            placeholder="Type how you're feeling, or ask about your OpenUp..."
             className="flex-1 border border-brand-ink/15 rounded-full px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-brand-primary"
           />
           <button

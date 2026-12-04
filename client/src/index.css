@@ -368,3 +368,22 @@ input::-ms-reveal,
 input::-ms-clear {
   display: none;
 }
+
+/* Charts: no browser focus box after a mouse click; keyboard focus still gets a ring. */
+.recharts-wrapper:focus,
+.recharts-surface:focus { outline: none; }
+.recharts-wrapper:focus-visible { outline: 2px solid var(--color-brand-primary); outline-offset: 4px; border-radius: 8px; }
+
+/* Dashboards scroll inside <main> only (see utils/useAppShell.js). */
+html.app-shell,
+html.app-shell body {
+  height: 100%;
+  overflow: hidden;
+}
+@media print {
+  html.app-shell,
+  html.app-shell body {
+    height: auto;
+    overflow: visible;
+  }
+}

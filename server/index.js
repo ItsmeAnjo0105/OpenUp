@@ -103,6 +103,8 @@ io.on('connection', (socket) => {
 });
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+const { TOOLS: COMPANION_TOOLS, createCompanionTools, assistantInstructions, sanitizeLinks, languageInstruction } = require('./companionAssistant');
+const companionTools = createCompanionTools(supabase);
 
 app.use(cors());
 app.use(express.json());
@@ -114,6 +116,7 @@ app.use((req, res, next) => {
   res.json = (body) => {
     if (res.statusCode >= 500) {
       console.error(`[${res.statusCode}] ${req.method} ${req.originalUrl} -> ${body && body.error ? body.error : JSON.stringify(body)}`);
+      try { notificationCenter.recordServerError(req.path); } catch { /* not ready yet */ }
     }
     return json(body);
   };
@@ -211,18 +214,26 @@ function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
   if (!CONSENT_ROLES.has(req.user.role) || isConsentExemptPath(req.path)) return next();
-  hasCurrentConsent(req.user.user_id)
-    .then((ok) => (ok ? next() : res.status(403).json(CONSENT_REQUIRED_BODY)))
+  hasCurrentConsent(req.user.user_id, req.user.role)
+    .then((ok) => {
+      if (ok) return next();
+      res.locals.consentBlocked = true;
+      return res.status(403).json(CONSENT_REQUIRED_BODY);
+    })
     .catch((err) => res.status(500).json({ error: err.message }));
 }
 
 // ---------------------------------------------------------------------------
 // Privacy & Consent
 // ---------------------------------------------------------------------------
-// Bump this when the Privacy Policy changes enough to need renewed consent:
-// everyone whose accepted version differs is asked to agree again. Keep it in
-// sync with client/src/utils/privacyPolicy.js (POLICY_VERSION).
-const PRIVACY_POLICY_VERSION = '1.0';
+// The Privacy Policy is versioned in the Privacy_Policy_Version table
+// (db/privacy_enhancements.sql). The current policy is the latest PUBLISHED
+// version. A consent still counts if the user accepted the current version or
+// any version published after the latest one marked "requires_reconsent", so a
+// minor wording fix does not make everyone agree again, but a significant
+// change does. Before that table exists, the original built-in version 1.0
+// (client/src/utils/privacyPolicy.js) is the policy.
+const LEGACY_POLICY_VERSION = '1.0';
 // The three roles that must consent before using OpenUp. The system Admin
 // administers the policy itself, so it isn't gated.
 const CONSENT_ROLES = new Set(['resident', 'psychologist', 'lgu']);
@@ -230,19 +241,140 @@ const CONSENT_REQUIRED_BODY = {
   error: 'Please review and accept the Privacy Policy and Consent to continue.',
   code: 'CONSENT_REQUIRED',
 };
+// Optional permissions a user can grant or withdraw separately, without losing
+// access to OpenUp. Both are OFF until the user turns them on.
+const OPTIONAL_CONSENT_KEYS = ['share_wellness', 'ai_companion'];
 // Routes a user without consent can still call: reading/recording their
-// consent, confirming who they are, and logging out.
+// consent, reading the policy, confirming who they are, and their data
+// rights (a user who withdrew consent can still ask for a copy or deletion).
 function isConsentExemptPath(p) {
-  return p.startsWith('/consent') || p === '/auth/me';
+  return p.startsWith('/consent') || p === '/auth/me' || p.startsWith('/privacy/');
 }
 
-// user_id -> { ok, role, at }. Consent is checked on every request, so cache
-// the answer briefly; any consent change clears that user's entry at once.
+// Each role group agrees to its own policy (db/privacy_policy_audience.sql):
+// 'lgu' for Barangay Administrators, 'general' for residents and psychologists.
+// Until an LGU version is published, Barangay Administrators use the general one.
+const audienceFor = (role) => (role === 'lgu' ? 'lgu' : 'general');
+const policyStateCache = new Map(); // audience -> { state, at }
+const POLICY_CACHE_MS = 60 * 1000;
+function clearPolicyCache() {
+  policyStateCache.clear();
+  consentCache.clear();
+}
+
+const LEGACY_POLICY_STATE = {
+  managed: false,
+  current: { version: LEGACY_POLICY_VERSION, title: 'OpenUp Privacy Policy', effective_date: '2026-12-01', summary_of_changes: null },
+  valid: new Set([LEGACY_POLICY_VERSION]),
+};
+
+async function getPolicyState(audience = 'general') {
+  const hit = policyStateCache.get(audience);
+  if (hit && Date.now() - hit.at < POLICY_CACHE_MS) return hit.state;
+  const { data, error } = await supabase
+    .from('Privacy_Policy_Version')
+    .select('*')
+    .eq('status', 'published')
+    .order('published_at', { ascending: false });
+  if (error && !/Privacy_Policy_Version/.test(error.message)) throw error;
+  let state = { ...LEGACY_POLICY_STATE, audience: 'general' };
+  if (!error && data?.length) {
+    const rows = (aud) => data.filter((v) => (v.audience || 'general') === aud).map(({ content, ...v }) => v);
+    let list = rows(audience);
+    let used = audience;
+    if (!list.length && audience !== 'general') { list = rows('general'); used = 'general'; }
+    if (list.length) {
+      const cut = list.findIndex((v) => v.requires_reconsent);
+      const stillValid = cut === -1 ? list : list.slice(0, cut + 1);
+      const valid = new Set(stillValid.map((v) => v.version));
+      if (cut === -1 && used === 'general') valid.add(LEGACY_POLICY_VERSION);
+      state = { managed: true, current: list[0], valid, audience: used };
+    }
+  }
+  policyStateCache.set(audience, { state, at: Date.now() });
+  return state;
+}
+
+function consentIsCurrent(row, state) {
+  return Boolean(row && row.status === 'accepted' && state.valid.has(row.policy_version));
+}
+
+// The user's optional permissions; null when the column doesn't exist yet
+// (db/privacy_enhancements.sql not run), so callers can avoid locking features.
+function optionalConsentsOf(row) {
+  if (!row || !('optional_consents' in row)) return null;
+  const o = row.optional_consents || {};
+  return Object.fromEntries(OPTIONAL_CONSENT_KEYS.map((k) => [k, o[k] === true]));
+}
+
+// The full text of a published version (only fetched when it must be shown).
+async function getPolicyContent(version) {
+  const { data } = await supabase.from('Privacy_Policy_Version')
+    .select('content').eq('version', version).maybeSingle();
+  return data?.content || null;
+}
+
+// First start after db/privacy_enhancements.sql: publish the rewritten policy
+// (server/privacy_policy_v2.md) as version 2.0. It replaces version 1.0
+// significantly, so everyone is asked to review it once.
+async function seedPrivacyPolicy() {
+  try {
+    const { count, error } = await supabase.from('Privacy_Policy_Version').select('version_id', { count: 'exact', head: true });
+    if (error || count == null || count > 0) return;
+    const content = fs.readFileSync(path.join(__dirname, 'privacy_policy_v2.md'), 'utf8');
+    const now = new Date().toISOString();
+    const { error: insertError } = await supabase.from('Privacy_Policy_Version').insert([{
+      version: '2.0',
+      title: 'OpenUp Privacy Policy',
+      summary_of_changes: 'Rewritten in plain language. Explains in detail how mood check-ins, journals, assessments, counseling and the AI Crisis Companion are handled; adds optional permissions, Privacy Settings, data requests and an audit log.',
+      content,
+      effective_date: now.slice(0, 10),
+      requires_reconsent: true,
+      status: 'published',
+      published_at: now,
+    }]);
+    if (insertError) console.error('[privacy] could not publish policy 2.0:', insertError.message);
+    else { console.log('[privacy] published Privacy Policy 2.0'); clearPolicyCache(); }
+  } catch (err) {
+    console.error('[privacy] policy seed skipped:', err.message);
+  }
+}
+
+// First start after db/privacy_policy_audience.sql: publish the Barangay
+// Administrator Privacy & Confidentiality Agreement (server/privacy_policy_lgu.md)
+// as LGU-1.0. Barangay Administrators are asked to review and agree to it once.
+async function seedLguPolicy() {
+  try {
+    const { count, error } = await supabase.from('Privacy_Policy_Version')
+      .select('version_id', { count: 'exact', head: true }).eq('audience', 'lgu');
+    if (error || count == null || count > 0) return; // column missing, or already there
+    const content = fs.readFileSync(path.join(__dirname, 'privacy_policy_lgu.md'), 'utf8');
+    const now = new Date().toISOString();
+    const { error: insertError } = await supabase.from('Privacy_Policy_Version').insert([{
+      version: 'LGU-1.0',
+      audience: 'lgu',
+      title: 'Barangay Administrator Privacy & Confidentiality Agreement',
+      summary_of_changes: 'A separate agreement for Barangay Administrators: what resident information you can and cannot see, Care Credits, reports and exports, safety alerts, the audit log, and your responsibilities.',
+      content,
+      effective_date: now.slice(0, 10),
+      requires_reconsent: true,
+      status: 'published',
+      published_at: now,
+    }]);
+    if (insertError) console.error('[privacy] could not publish the Barangay Administrator agreement:', insertError.message);
+    else { console.log('[privacy] published Barangay Administrator agreement LGU-1.0'); clearPolicyCache(); }
+  } catch (err) {
+    console.error('[privacy] LGU policy seed skipped:', err.message);
+  }
+}
+
+// user_id -> { ok, at }. Consent is checked on every request, so cache the
+// answer briefly; any consent change clears that user's entry at once.
 const consentCache = new Map();
 const CONSENT_CACHE_MS = 60 * 1000;
 let consentTableMissingWarned = false;
 
-async function hasCurrentConsent(userId) {
+async function hasCurrentConsent(userId, role) {
   const key = Number(userId);
   const hit = consentCache.get(key);
   if (hit && Date.now() - hit.at < CONSENT_CACHE_MS) return hit.ok;
@@ -260,10 +392,79 @@ async function hasCurrentConsent(userId) {
     }
     throw error;
   }
-  const ok = Boolean(data && data.status === 'accepted' && data.policy_version === PRIVACY_POLICY_VERSION);
+  const ok = consentIsCurrent(data, await getPolicyState(audienceFor(role)));
   consentCache.set(key, { ok, at: Date.now() });
   return ok;
 }
+
+// ---------------------------------------------------------------------------
+// Audit log (append-only, see db/privacy_enhancements.sql)
+// ---------------------------------------------------------------------------
+// Records WHO did WHAT to WHICH record and whether it worked. Never the
+// content: no request bodies, messages, moods or notes are written here.
+let auditTableMissingWarned = false;
+function writeAudit({ actor, action, resourceType = null, resourceId = null, outcome = 'success', statusCode = null }) {
+  supabase.from('Audit_Log').insert([{
+    actor_user_id: actor?.user_id ?? null,
+    actor_role: actor?.role ?? null,
+    action: String(action).slice(0, 200),
+    resource_type: resourceType,
+    resource_id: resourceId == null ? null : String(resourceId),
+    outcome,
+    status_code: statusCode,
+  }]).then(({ error }) => {
+    if (error && !auditTableMissingWarned) {
+      auditTableMissingWarned = true;
+      console.warn('[audit] could not write audit log -- run db/privacy_enhancements.sql:', error.message);
+    }
+  });
+}
+
+// Read access that is sensitive enough to record even though nothing changes.
+const AUDITED_READS = [
+  /^\/psychologists\/me\/clients\/\d+\/wellness$/,
+  /^\/privacy\/me\/export$/,
+  /^\/admin\/audit-logs$/,
+  /^\/admin\/data-requests$/,
+  /^\/admin\/privacy\/versions$/,
+  /^\/lgu\/me\/residents$/, // a Barangay Administrator opening their resident list
+  /^\/admin\/barangays\/\d+\/analytics$/, // Super Admin opening a barangay's monitoring detail
+  /^\/lgu\/me\/monitoring$/, // Barangay Administrator opening their monitoring page
+  /^\/lgu\/me\/risk-cases\/\d+$/, // opening a risk case (shows the resident's identity)
+];
+// Resident actions are mostly their own wellness entries; only their privacy
+// decisions are audited. Staff actions (admin, LGU, psychologist) that change
+// anything are always audited.
+const RESIDENT_AUDITED = /^\/(consent|privacy)\//;
+
+app.use((req, res, next) => {
+  if (req.method === 'OPTIONS') return next();
+  res.on('finish', () => {
+    const p = req.path;
+    const status = res.statusCode;
+    const user = req.user;
+    const isWrite = req.method !== 'GET' && req.method !== 'HEAD';
+    let audit = false;
+    if (p === '/auth/login' && status === 401) { audit = true; notificationCenter.recordFailedLogin(req.body?.email); } // failed sign-in
+    else if (user && status === 403 && res.locals.consentBlocked !== true) audit = true; // refused access
+    else if (user && isWrite) audit = user.role !== 'resident' || RESIDENT_AUDITED.test(`${p}/`);
+    else if (user && AUDITED_READS.some((re) => re.test(p))) audit = true;
+    if (!audit) return;
+    const normalized = p.replace(/\/\d+(?=\/|$)/g, '/:id');
+    const idMatch = p.match(/\/(\d+)(?=\/|$)/);
+    writeAudit({
+      actor: user,
+      action: `${req.method} ${normalized}`,
+      resourceType: normalized.split('/')[1] || null,
+      resourceId: idMatch ? idMatch[1] : null,
+      outcome: status >= 200 && status < 400 ? 'success' : 'failure',
+      statusCode: status,
+    });
+  });
+  next();
+});
+
+seedPrivacyPolicy().then(seedLguPolicy);
 
 // For the older routes that take the user id from the URL/body instead of a
 // token (mood check-in, bookings, insights...): look up that user's role and
@@ -275,7 +476,7 @@ function requireConsentFor(getUserId) {
     try {
       const { data: u } = await supabase.from('User').select('role').eq('user_id', userId).maybeSingle();
       if (!u || !CONSENT_ROLES.has(u.role)) return next();
-      if (await hasCurrentConsent(userId)) return next();
+      if (await hasCurrentConsent(userId, u.role)) return next();
       return res.status(403).json(CONSENT_REQUIRED_BODY);
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -284,6 +485,21 @@ function requireConsentFor(getUserId) {
 }
 
 // Use after requireAuth. requireRole('admin', 'psychologist') etc.
+// Personal records: the caller may only read or write their OWN data. Any
+// user id sent in the URL or body must match the logged-in user, and is then
+// replaced with it, so changing an id can never reach someone else's records.
+function ownRecordsOnly(where) {
+  return (req, res, next) => {
+    const supplied = where === 'params' ? req.params.userId : req.body?.user_id;
+    if (supplied != null && supplied !== '' && Number(supplied) !== Number(req.user.user_id)) {
+      return res.status(403).json({ error: 'You can only access your own records.' });
+    }
+    if (where === 'params') req.params.userId = String(req.user.user_id);
+    else req.body = { ...(req.body || {}), user_id: req.user.user_id };
+    next();
+  };
+}
+
 function requireRole(...allowedRoles) {
   return (req, res, next) => {
     if (!allowedRoles.includes(req.user.role)) {
@@ -342,7 +558,7 @@ app.get('/', (req, res) => {
   res.send('Server is running');
 });
 
-app.get('/test-supabase', async (req, res) => {
+app.get('/test-supabase', requireAuth, requireRole('admin'), async (req, res) => {
   const response = await fetch(`${process.env.SUPABASE_URL}/rest/v1/`, {
     headers: { apikey: process.env.SUPABASE_KEY },
   });
@@ -355,7 +571,7 @@ app.get('/barangays', async (req, res) => {
   res.json(data);
 });
 
-app.get('/bookings/user/:userId', requireConsentFor((req) => req.params.userId), async (req, res) => {
+app.get('/bookings/user/:userId', requireAuth, requireRole('resident'), ownRecordsOnly('params'), async (req, res) => {
   const { userId } = req.params;
 
   const { data, error } = await supabase
@@ -773,74 +989,10 @@ app.delete('/testimonials/:id/comments/:commentId', requireAuth, async (req, res
   res.json({ deleted: true });
 });
 
-// GET /notifications — merges real stored rows (message alerts, system announcements)
-// with session reminders computed live from upcoming confirmed bookings. Reminders are
-// deliberately not stored: there's no background scheduler in this app, so computing
-// them at read time from real Booking rows is the only way they're guaranteed correct.
-app.get('/notifications', requireAuth, async (req, res) => {
-  const { data: stored, error } = await supabase
-    .from('Notification')
-    .select('*')
-    .eq('user_id', req.user.user_id)
-    .order('created_at', { ascending: false })
-    .limit(50);
-
-  if (error) return res.status(500).json({ error: error.message });
-
-  let reminders = [];
-  if (req.user.role === 'resident' || req.user.role === 'psychologist') {
-    const now = new Date();
-    const in24h = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-
-    let bookingQuery = supabase
-      .from('Booking')
-      .select('booking_id, schedule, Psychologist(User(name)), User(name)')
-      .eq('status', 'confirmed')
-      .gte('schedule', now.toISOString())
-      .lte('schedule', in24h.toISOString());
-
-    if (req.user.role === 'resident') {
-      bookingQuery = bookingQuery.eq('resident_id', req.user.user_id);
-    } else {
-      const { data: psychologist } = await supabase
-        .from('Psychologist')
-        .select('psychologist_id')
-        .eq('user_id', req.user.user_id)
-        .single();
-      bookingQuery = psychologist ? bookingQuery.eq('psychologist_id', psychologist.psychologist_id) : null;
-    }
-
-    if (bookingQuery) {
-      const { data: upcoming } = await bookingQuery;
-      reminders = (upcoming || []).map((b) => ({
-        notification_id: `reminder-${b.booking_id}`,
-        type: 'reminder',
-        title: 'Upcoming session',
-        body: `Your session is at ${new Date(b.schedule).toLocaleString()}`,
-        link: req.user.role === 'resident' ? `/session/${b.booking_id}` : `/session/${b.booking_id}`,
-        read: false,
-        created_at: b.schedule,
-      }));
-    }
-  }
-
-  const combined = [...reminders, ...stored].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-  res.json(combined);
-});
-
-// POST /notifications/:id/read — only for real stored notifications; a synthetic
-// "reminder-<id>" id from the computed list has nothing to mark, so this only
-// ever receives a real numeric notification_id from the frontend.
-app.post('/notifications/:id/read', requireAuth, async (req, res) => {
-  const { data: existing, error: findError } = await supabase
-    .from('Notification').select('user_id').eq('notification_id', req.params.id).single();
-  if (findError || !existing) return res.status(404).json({ error: 'Notification not found' });
-  if (existing.user_id !== req.user.user_id) return res.status(403).json({ error: 'This is not your notification' });
-
-  const { error } = await supabase.from('Notification').update({ read: true }).eq('notification_id', req.params.id);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ read: true });
-});
+// Notification center: every notification is created through sendNotifications()
+// (categories, preferences, de-duplication, real-time push). See server/notifications.js.
+const notificationCenter = require('./notifications').createNotificationCenter({ supabase, app, requireAuth, requireRole, io });
+const sendNotifications = (rows) => notificationCenter.sendNotifications(rows);
 
 // POST /admin/announcements — body: { title, body }. Fans out a Notification row
 // (type: 'system') to every user so System Updates has a real way to get content,
@@ -861,8 +1013,8 @@ app.post('/admin/announcements', requireAuth, requireRole('admin'), async (req, 
   if (usersError) return res.status(500).json({ error: usersError.message });
 
   if (users.length > 0) {
-    const notifRows = users.map((u) => ({ user_id: u.user_id, type: 'system', title, body, link: null, read: false }));
-    const { error: notifError } = await supabase.from('Notification').insert(notifRows);
+    const notifRows = users.map((u) => ({ user_id: u.user_id, type: 'system', title, body, link: null, read: false, topic: 'announcements', category: 'update' }));
+    const { error: notifError } = await sendNotifications(notifRows);
     if (notifError) return res.status(500).json({ error: notifError.message });
   }
 
@@ -1219,13 +1371,16 @@ async function applySubscriptionPlan(barangayId, planId, actorRole, { isRenewal 
 // (an assessment, an escalation, a subscription change) that triggered it.
 async function getLguUserIdForBarangay(barangayId) {
   if (!barangayId) return null;
+  // The barangay's office account (the oldest one, if a barangay ever has two --
+  // .maybeSingle() would error and silently drop the notification).
   const { data } = await supabase
     .from('User')
     .select('user_id')
     .eq('role', 'lgu')
     .eq('barangay_id', barangayId)
-    .maybeSingle();
-  return data?.user_id || null;
+    .order('user_id', { ascending: true })
+    .limit(1);
+  return data?.[0]?.user_id || null;
 }
 
 // Same masking scheme the Dashboard's frontend already uses for its
@@ -1596,6 +1751,12 @@ app.get('/psychologists/me/clients/:residentId/wellness', requireAuth, requireRo
     return res.status(403).json({ error: 'This resident is not one of your clients' });
   }
 
+  // Mood check-ins and assessment results are shown only if the resident turned
+  // on "Share my wellness data with my psychologists" in Privacy Settings.
+  const { data: residentConsent } = await supabase.from('User_Consent').select('*').eq('user_id', residentId).maybeSingle();
+  const sharing = optionalConsentsOf(residentConsent);
+  const wellnessShared = sharing === null ? true : sharing.share_wellness;
+
   const { data: moodEntries, error: moodError } = await supabase
     .from('Mood_Entry')
     .select('mood_level, mood_label, entry_date')
@@ -1642,8 +1803,9 @@ app.get('/psychologists/me/clients/:residentId/wellness', requireAuth, requireRo
       last_session: sessions[0]?.schedule || null,
       is_active: hasUpcoming,
     },
-    mood_entries: moodEntries,
-    assessments,
+    wellness_shared: wellnessShared,
+    mood_entries: wellnessShared ? moodEntries : [],
+    assessments: wellnessShared ? assessments : [],
     sessions,
   });
 });
@@ -1720,7 +1882,7 @@ async function logVerificationEvent(psychologistId, action, note, actorUserId) {
 }
 
 async function notifyUser(userId, title, body, link) {
-  const { error } = await supabase.from('Notification').insert([{
+  const { error } = await sendNotifications([{
     user_id: userId, type: 'system', title, body, link: link || null, read: false,
   }]);
   if (error) console.error('[verification] could not notify:', error.message);
@@ -1729,7 +1891,7 @@ async function notifyUser(userId, title, body, link) {
 async function notifyAdmins(title, body) {
   const { data: admins } = await supabase.from('User').select('user_id').eq('role', 'admin');
   if (!admins?.length) return;
-  const { error } = await supabase.from('Notification').insert(admins.map((a) => ({
+  const { error } = await sendNotifications(admins.map((a) => ({
     user_id: a.user_id, type: 'system', title, body, link: '/admin/verification', read: false,
   })));
   if (error) console.error('[verification] could not notify admins:', error.message);
@@ -2784,9 +2946,13 @@ async function getMoodInWindowByResident(start, end) {
   return latestByUser;
 }
 
+// Small-group safeguard: a percentage over one or two people would reveal
+// how those individuals feel, so fewer than MIN_GROUP_SIZE contributors shows
+// "not enough data" (null) instead.
+const MIN_GROUP_SIZE = 3;
 function wellnessIndexFrom(residentIds, moodByResident) {
   const values = residentIds.map((id) => moodByResident.get(id)).filter((v) => v !== undefined);
-  return values.length > 0 ? Math.round((values.filter((v) => v >= 3).length / values.length) * 100) : null;
+  return values.length >= MIN_GROUP_SIZE ? Math.round((values.filter((v) => v >= 3).length / values.length) * 100) : null;
 }
 
 // 0 flagged -> Low. Otherwise the flagged share of residents buckets into
@@ -2944,6 +3110,139 @@ app.get('/lgu/me/dashboard', requireAuth, requireRole('lgu'), async (req, res) =
         index: levels.length > 0 ? Math.round((levels.filter((v) => v >= 3).length / levels.length) * 100) : null,
       };
     }),
+  });
+});
+
+// GET /lgu/me/engagement?view=weekly|monthly|yearly&year=YYYY -- how many
+// DIFFERENT residents of this barangay logged at least one mood check-in in
+// each period (several check-ins by one resident count once). Counts only:
+// no names, no moods. Dates are Philippine time; weeks run Monday-Sunday.
+//   weekly   the last 12 weeks          summary: this week vs last week
+//   monthly  the last 12 months         summary: this month vs last month
+//   yearly   Jan-Dec of the chosen year summary: that year (to date) vs the same dates a year before
+const ENGAGEMENT_TZ = 'Asia/Manila';
+const engYmd = (d) => d.toLocaleDateString('en-CA', { timeZone: ENGAGEMENT_TZ });
+const engAddDays = (s, n) => engYmd(new Date(new Date(`${s}T12:00:00+08:00`).getTime() + n * 86400000));
+const engMonthEnd = (y, m) => engYmd(new Date(Date.UTC(y, m + 1, 0, 4))); // m is 0-based
+const engFmt = (s, opts) => new Date(`${s}T12:00:00+08:00`).toLocaleDateString('en-PH', { timeZone: ENGAGEMENT_TZ, ...opts });
+
+app.get('/lgu/me/engagement', requireAuth, requireRole('lgu'), async (req, res) => {
+  const barangayId = await getOwnBarangayId(req.user.user_id);
+  if (!barangayId) return res.status(404).json({ error: 'Account not found' });
+
+  const view = ['weekly', 'monthly', 'yearly'].includes(req.query.view) ? req.query.view : 'weekly';
+  const today = engYmd(new Date());
+  const thisYear = Number(today.slice(0, 4));
+  const thisMonth = Number(today.slice(5, 7)) - 1;
+
+  // Buckets (inclusive start/end dates) for the chart.
+  const buckets = [];
+  let year = thisYear;
+  if (view === 'weekly') {
+    const monday = engAddDays(today, -((new Date(`${today}T12:00:00+08:00`).getUTCDay() + 6) % 7));
+    for (let i = 11; i >= 0; i -= 1) {
+      const start = engAddDays(monday, -7 * i);
+      buckets.push({ start, end: engAddDays(start, 6) });
+    }
+  } else if (view === 'monthly') {
+    for (let i = 11; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(thisYear, thisMonth - i, 1));
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth();
+      buckets.push({ start: `${y}-${String(m + 1).padStart(2, '0')}-01`, end: engMonthEnd(y, m) });
+    }
+  } else {
+    year = Number(req.query.year) || thisYear;
+    if (year > thisYear || year < 2000) return res.status(400).json({ error: 'Choose a year up to this year.' });
+    for (let m = 0; m < 12; m += 1) buckets.push({ start: `${year}-${String(m + 1).padStart(2, '0')}-01`, end: engMonthEnd(year, m) });
+  }
+
+  // Summary periods: the current one (to date) and the one before it.
+  let current;
+  let previous;
+  if (view === 'weekly') {
+    current = { start: buckets[11].start, end: today };
+    previous = { start: buckets[10].start, end: buckets[10].end };
+  } else if (view === 'monthly') {
+    current = { start: buckets[11].start, end: today };
+    previous = { start: buckets[10].start, end: buckets[10].end };
+  } else {
+    const end = year === thisYear ? today : `${year}-12-31`;
+    current = { start: `${year}-01-01`, end };
+    previous = { start: `${year - 1}-01-01`, end: `${year - 1}${end.slice(4)}` };
+  }
+
+  const { data: residents, error: residentsError } = await supabase
+    .from('User').select('user_id').eq('role', 'resident').eq('barangay_id', barangayId);
+  if (residentsError) return res.status(500).json({ error: 'Could not load engagement data.' });
+  const residentIds = residents.map((r) => r.user_id);
+
+  // Only user_id + date are read; paged so large barangays aren't cut off at 1,000 rows.
+  const from = [buckets[0].start, previous.start].sort()[0];
+  const to = [buckets[buckets.length - 1].end, current.end].sort().pop();
+  const entries = [];
+  if (residentIds.length) {
+    for (let page = 0; page < 50; page += 1) {
+      const { data, error } = await supabase.from('Mood_Entry')
+        .select('user_id, entry_date')
+        .in('user_id', residentIds).gte('entry_date', from).lte('entry_date', to)
+        .order('entry_date', { ascending: true })
+        .range(page * 1000, page * 1000 + 999);
+      if (error) return res.status(500).json({ error: 'Could not load engagement data.' });
+      entries.push(...data);
+      if (data.length < 1000) break;
+    }
+  }
+  const uniqueIn = (start, end) => new Set(entries.filter((e) => e.entry_date >= start && e.entry_date <= end).map((e) => e.user_id)).size;
+
+  // Years that have any check-ins, for the yearly picker.
+  let firstYear = thisYear;
+  if (residentIds.length) {
+    const { data: first } = await supabase.from('Mood_Entry').select('entry_date')
+      .in('user_id', residentIds).order('entry_date', { ascending: true }).limit(1);
+    if (first?.[0]) firstYear = Number(first[0].entry_date.slice(0, 4));
+  }
+
+  const series = buckets.map((b, i) => {
+    const future = b.start > today;
+    let label;
+    let rangeLabel;
+    if (view === 'weekly') {
+      // Month name only where it changes ("Oct 6, 13, 20, 27, Nov 3 ...").
+      const prevMonth = i > 0 ? buckets[i - 1].start.slice(5, 7) : null;
+      label = prevMonth === b.start.slice(5, 7) ? engFmt(b.start, { day: 'numeric' }) : engFmt(b.start, { month: 'short', day: 'numeric' });
+      rangeLabel = `${engFmt(b.start, { month: 'short', day: 'numeric' })} – ${engFmt(b.end, { month: 'short', day: 'numeric', year: 'numeric' })}${b.end > today ? ' (so far)' : ''}`;
+    } else {
+      const month = engFmt(b.start, { month: 'short' });
+      // Monthly view: show the year on the first bar and on each January.
+      label = view === 'monthly' && (i === 0 || b.start.slice(5, 7) === '01') ? `${month} '${b.start.slice(2, 4)}` : month;
+      rangeLabel = `${engFmt(b.start, { month: 'long', year: 'numeric' })}${b.start <= today && b.end > today ? ' (so far)' : ''}`;
+    }
+    return {
+      label,
+      range_label: rangeLabel,
+      start: b.start,
+      end: b.end,
+      active_residents: future ? null : uniqueIn(b.start, b.end),
+      future,
+    };
+  });
+
+  const cur = uniqueIn(current.start, current.end);
+  const prev = uniqueIn(previous.start, previous.end);
+  res.json({
+    view,
+    year,
+    available_years: Array.from({ length: thisYear - firstYear + 1 }, (_, i) => thisYear - i),
+    resident_count: residentIds.length,
+    series,
+    summary: {
+      current: cur,
+      previous: prev,
+      change_pct: prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null,
+      current_range: `${engFmt(current.start, { month: 'short', day: 'numeric' })} – ${engFmt(current.end, { month: 'short', day: 'numeric', year: 'numeric' })}`,
+      previous_range: `${engFmt(previous.start, { month: 'short', day: 'numeric' })} – ${engFmt(previous.end, { month: 'short', day: 'numeric', year: 'numeric' })}`,
+    },
   });
 });
 
@@ -3445,10 +3744,20 @@ app.get('/lgu/me/residents', requireAuth, requireRole('lgu'), async (req, res) =
     if (!lastCheckInByUser.has(m.user_id)) lastCheckInByUser.set(m.user_id, m.entry_date);
   }
 
+  let openCases = new Map();
+  try { openCases = await risk.openCasesByResident(me.barangay_id); } catch { /* case tables not set up yet */ }
+
   res.json(residents.map((r) => {
     const manualFlag = manualFlagByResident.get(r.user_id);
     const autoFlagged = safetyFlagByResident.get(r.user_id) === true;
+    const kase = openCases.get(r.user_id);
     return {
+      resident_ref: risk.refId(r.user_id),
+      case_id: kase?.case_id || null,
+      case_priority: kase?.priority || null,
+      case_status: kase?.status || null,
+      case_status_label: kase ? risk.STATUS_LABEL[kase.status] : null,
+      assigned_to: kase?.assigned_to || null,
       user_id: r.user_id,
       name: r.name,
       email: r.email,
@@ -3512,6 +3821,7 @@ app.post('/lgu/me/residents/:residentId/flag', requireAuth, requireRole('lgu'), 
     .insert([{ resident_id: residentId, barangay_id: me.barangay_id, flagged_by: req.user.user_id, reason: reason || null }])
     .select();
   if (error) return res.status(500).json({ error: error.message });
+  risk.raiseForResident(residentId);
   res.status(201).json(data[0]);
 });
 
@@ -3592,6 +3902,11 @@ app.post('/lgu/me/care-credits/issue', requireAuth, requireRole('lgu'), async (r
       p_amount: numericAmount,
     });
     if (error) return handleAllocationError(error, res);
+    sendNotifications({
+      user_id: Number(resident_id), title: 'Care Credit received',
+      body: `Your barangay gave you a ₱${numericAmount.toLocaleString()} Care Credit. You can use it to pay for a counseling session.`,
+      link: '/booking', topic: 'credits', category: 'success',
+    });
     return res.status(201).json({ credits_issued: 1, total_amount: numericAmount, credits: [data] });
   }
 
@@ -3600,69 +3915,348 @@ app.post('/lgu/me/care-credits/issue', requireAuth, requireRole('lgu'), async (r
     p_amount: numericAmount,
   });
   if (error) return handleAllocationError(error, res);
+  const issued = Array.isArray(data?.credits) ? data.credits : [];
+  if (issued.length) {
+    sendNotifications(issued.filter((c) => c.resident_id).map((c) => ({
+      user_id: c.resident_id, title: 'Care Credit received',
+      body: `Your barangay gave you a ₱${Number(c.amount || numericAmount).toLocaleString()} Care Credit. You can use it to pay for a counseling session.`,
+      link: '/booking', topic: 'credits', category: 'success',
+    })));
+  }
   res.status(201).json(data);
 });
 
 const HEATMAP_RANGE_DAYS = { week: 7, month: 30, quarter: 90 };
 
-// Shared by the LGU citywide overview and the Admin full heatmap: every
-// barangay's risk band for a given lookback window, based on DISTINCT
-// residents who raised >=1 safety flag within that window, UNION any
-// resident the barangay has manually flagged (an ongoing status, not a
-// dated event, so it counts regardless of the selected window) -- so "This
-// Week" vs "This Month" vs "This Quarter" change the check-in side, not the
-// manual side. recent_flag_count is the raw count of flagged
-// Assessment_Result rows in the window (a density signal; can exceed
-// resident_count if the same resident flags more than once).
-async function computeCitywideOverview(rangeDays) {
-  const { data: barangays, error: barangaysError } = await supabase
-    .from('Barangay')
-    .select('barangay_id, name, city');
-  if (barangaysError) throw barangaysError;
+// Small-group safeguard for city-wide monitoring: a barangay needs at least
+// this many MONITORED residents before its level is rated or its flag counts
+// are shown, so a level like "1 of 1 flagged" can never point at one person.
+const MIN_MONITORED = 5;
 
+// Reads every row of a query in pages of 1,000 (Supabase's per-request cap).
+async function fetchAllRows(build) {
+  const rows = [];
+  for (let page = 0; page < 100; page += 1) {
+    const { data, error } = await build().range(page * 1000, page * 1000 + 999);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < 1000) break;
+  }
+  return rows;
+}
+
+// Shared by the LGU citywide overview and the Admin heatmap. For each
+// barangay, over the selected window (and the same-length window before it):
+//   registered  residents registered in the barangay
+//   monitored   residents who took part in wellness monitoring in the window:
+//               logged a mood check-in or took an assessment (plus anyone the
+//               barangay has manually flagged -- an ongoing status)
+//   flagged     monitored residents whose assessment raised a safety flag in
+//               the window, or who are manually flagged
+//   active      residents who logged at least one mood check-in in the window
+// The level is flagged / monitored. With fewer than MIN_MONITORED monitored
+// residents the level is "limited" (too few to rate) and flag counts are
+// withheld -- except for the caller's own barangay (exceptBarangayId), whose
+// administrator already sees its flagged residents in Manage Residents.
+async function computeCitywideOverview(rangeDays, { exceptBarangayId = null } = {}) {
+  const { data: barangays, error: barangaysError } = await supabase
+    .from('Barangay').select('barangay_id, name, city').order('name');
+  if (barangaysError) throw barangaysError;
   const { data: residents, error: residentsError } = await supabase
-    .from('User')
-    .select('user_id, barangay_id')
-    .eq('role', 'resident');
+    .from('User').select('user_id, barangay_id').eq('role', 'resident');
   if (residentsError) throw residentsError;
 
-  const windowStart = new Date();
-  windowStart.setDate(windowStart.getDate() - rangeDays);
-  const { data: windowFlags, error: windowFlagsError } = await supabase
-    .from('Assessment_Result')
-    .select('user_id, created_at')
-    .eq('safety_flag', true)
-    .gte('created_at', windowStart.toISOString());
-  if (windowFlagsError) throw windowFlagsError;
+  const now = Date.now();
+  const windowStart = new Date(now - rangeDays * 86400000);
+  const prevStart = new Date(now - 2 * rangeDays * 86400000);
+  const day = (d) => d.toISOString().slice(0, 10);
 
+  const [assessments, moods] = await Promise.all([
+    fetchAllRows(() => supabase.from('Assessment_Result').select('user_id, created_at, safety_flag')
+      .gte('created_at', prevStart.toISOString()).order('created_at')),
+    fetchAllRows(() => supabase.from('Mood_Entry').select('user_id, entry_date')
+      .gte('entry_date', day(prevStart)).order('entry_date')),
+  ]);
   const manualFlagByResident = await getActiveManualFlagsByResident();
+
+  const inCur = (iso) => new Date(iso) >= windowStart;
+  const cur = { monitored: new Set(), flagged: new Set(), active: new Set(), flagEvents: new Map() };
+  const prev = { monitored: new Set(), flagged: new Set(), active: new Set() };
+  for (const a of assessments) {
+    const bucket = inCur(a.created_at) ? cur : prev;
+    bucket.monitored.add(a.user_id);
+    if (a.safety_flag) {
+      bucket.flagged.add(a.user_id);
+      if (bucket === cur) cur.flagEvents.set(a.user_id, (cur.flagEvents.get(a.user_id) || 0) + 1);
+    }
+  }
+  for (const m of moods) {
+    const bucket = m.entry_date >= day(windowStart) ? cur : prev;
+    bucket.monitored.add(m.user_id);
+    bucket.active.add(m.user_id);
+  }
 
   const residentsByBarangay = new Map();
   for (const r of residents) {
     if (!residentsByBarangay.has(r.barangay_id)) residentsByBarangay.set(r.barangay_id, []);
     residentsByBarangay.get(r.barangay_id).push(r.user_id);
   }
-  const flaggedUserIdsInWindow = new Set(windowFlags.map((f) => f.user_id));
-  const flagEventCountByUser = new Map();
-  for (const f of windowFlags) {
-    flagEventCountByUser.set(f.user_id, (flagEventCountByUser.get(f.user_id) || 0) + 1);
-  }
 
   return barangays.map((b) => {
     const ids = residentsByBarangay.get(b.barangay_id) || [];
-    const flaggedCount = ids.filter((id) => flaggedUserIdsInWindow.has(id) || manualFlagByResident.has(id)).length;
-    const recentFlagCount = ids.reduce((sum, id) => sum + (flagEventCountByUser.get(id) || 0), 0);
+    const monitored = ids.filter((id) => cur.monitored.has(id) || manualFlagByResident.has(id));
+    const flagged = ids.filter((id) => cur.flagged.has(id) || manualFlagByResident.has(id));
+    const active = ids.filter((id) => cur.active.has(id)).length;
+    const prevMonitored = ids.filter((id) => prev.monitored.has(id)).length;
+    const prevFlagged = ids.filter((id) => prev.flagged.has(id)).length; // assessment flags only (manual flags have no date)
+    const curAssessFlagged = ids.filter((id) => cur.flagged.has(id)).length;
+    const own = exceptBarangayId != null && Number(b.barangay_id) === Number(exceptBarangayId);
+    const limited = monitored.length > 0 && monitored.length < MIN_MONITORED;
+    const hide = limited && !own;
+    let band = monitored.length === 0 ? 'no_data' : riskBandFor(flagged.length, monitored.length);
+    if (limited && !own) band = 'limited';
+    const rate = (f, m) => (m >= MIN_MONITORED ? Math.round((f / m) * 100) : null);
     return {
       barangay_id: b.barangay_id,
       name: b.name,
       city: b.city,
       resident_count: ids.length,
-      high_risk_count: flaggedCount,
-      recent_flag_count: recentFlagCount,
-      risk_band: riskBandFor(flaggedCount, ids.length),
+      monitored_count: monitored.length,
+      active_count: active,
+      high_risk_count: hide ? null : flagged.length,
+      recent_flag_count: hide ? null : monitored.reduce((sum, id) => sum + (cur.flagEvents.get(id) || 0), 0),
+      flagged_rate: hide ? null : rate(flagged.length, monitored.length),
+      // Change in the share of monitored residents with an assessment safety
+      // flag, vs the previous window (both windows need enough residents).
+      previous_flagged_rate: rate(prevFlagged, prevMonitored),
+      current_assessment_flag_rate: rate(curAssessFlagged, monitored.length),
+      engagement_rate: ids.length >= MIN_MONITORED ? Math.round((active / ids.length) * 100) : null,
+      suppressed: hide,
+      risk_band: band,
+      min_group_size: MIN_MONITORED,
     };
   });
 }
+
+// Aggregated wellness-monitoring analytics for ONE barangay over a window
+// (week / month / quarter) and the same-length window before it. Used by the
+// Barangay Administrator for their own barangay (GET /lgu/me/monitoring) and
+// by the Super Admin for any barangay (GET /admin/barangays/:id/analytics).
+// Counts and percentages only -- never names, entries, conversations,
+// assessment answers or notes. Counts of PEOPLE below MIN_MONITORED are
+// reported as "Fewer than 5", and percentages need at least MIN_MONITORED
+// residents behind them.
+//   registered  residents registered in the barangay
+//   monitored   residents who logged a mood check-in or took an assessment in
+//               the window, plus anyone the barangay manually flagged
+//   active      residents who logged at least one mood check-in
+//   flagged     monitored residents with an assessment safety flag in the
+//               window, or manually flagged by the barangay
+async function computeBarangayAnalytics(barangayId, rangeKey) {
+  const rangeDays = HEATMAP_RANGE_DAYS[rangeKey];
+  const { data: barangay } = await supabase.from('Barangay').select('barangay_id, name, city').eq('barangay_id', barangayId).maybeSingle();
+  if (!barangay) return null;
+  const { data: residents, error: rErr } = await supabase.from('User').select('user_id').eq('role', 'resident').eq('barangay_id', barangayId);
+  if (rErr) throw rErr;
+  const ids = residents.map((r) => r.user_id);
+  const idFilter = ids.length ? ids : [0];
+
+  const TZ = 'Asia/Manila';
+  const ymd = (d) => d.toLocaleDateString('en-CA', { timeZone: TZ });
+  const addDays = (s, n) => ymd(new Date(new Date(`${s}T12:00:00+08:00`).getTime() + n * 86400000));
+  const fmt = (s, o) => new Date(`${s}T12:00:00+08:00`).toLocaleDateString('en-PH', { timeZone: TZ, ...o });
+  const iso = (s) => new Date(`${s}T00:00:00+08:00`).toISOString();
+  const today = ymd(new Date());
+  const curStart = addDays(today, -(rangeDays - 1));
+  const prevStart = addDays(curStart, -rangeDays);
+  const prevEnd = addDays(curStart, -1);
+  const monday = addDays(today, -((new Date(`${today}T12:00:00+08:00`).getUTCDay() + 6) % 7));
+  const firstWeek = addDays(monday, -7 * 11);
+  const sixMonthsAgo = (() => { const d = new Date(`${today.slice(0, 7)}-01T12:00:00+08:00`); d.setUTCMonth(d.getUTCMonth() - 5); return ymd(d); })();
+  const earliest = [firstWeek, sixMonthsAgo, prevStart].sort()[0];
+
+  const [moods, assessments, journals, chatChecks, crisisBookings, crisisQueue, escalations] = await Promise.all([
+    fetchAllRows(() => supabase.from('Mood_Entry').select('user_id, entry_date, mood_level, mood_label').in('user_id', idFilter).gte('entry_date', earliest).order('entry_date')),
+    fetchAllRows(() => supabase.from('Assessment_Result').select('user_id, created_at, overall_band, safety_flag').in('user_id', idFilter).gte('created_at', iso(prevStart)).order('created_at')),
+    fetchAllRows(() => supabase.from('Voice_Journal').select('user_id, created_at, risk_flag').in('user_id', idFilter).gte('created_at', iso(prevStart)).order('created_at')),
+    fetchAllRows(() => supabase.from('AI_Detection_Log').select('user_id, crisis_detected, created_at').in('user_id', idFilter).gte('created_at', iso(prevStart)).order('created_at')),
+    fetchAllRows(() => supabase.from('Booking').select('resident_id, status, schedule').in('resident_id', idFilter).eq('session_type', 'crisis').gte('schedule', iso(prevStart)).order('schedule')),
+    fetchAllRows(() => supabase.from('Crisis_Requests').select('user_id, status, created_at').in('user_id', idFilter).gte('created_at', iso(prevStart)).order('created_at')),
+    fetchAllRows(() => supabase.from('Emergency_Escalation').select('created_at, Booking!inner(resident_id)').in('Booking.resident_id', idFilter).gte('created_at', iso(prevStart)).order('created_at')).catch(() => []),
+  ]);
+  const manualAll = await getActiveManualFlagsByResident();
+  const manual = new Set(ids.filter((id) => manualAll.has(id)));
+
+  const people = (n) => (n > 0 && n < MIN_MONITORED ? { value: null, label: `Fewer than ${MIN_MONITORED}` } : { value: n, label: String(n) });
+  const pct = (part, whole) => (whole >= MIN_MONITORED ? Math.round((part / whole) * 100) : null);
+  const uniq = (rows, key = 'user_id') => new Set(rows.map((r) => r[key])).size;
+  const inDay = (d, a, b) => d >= a && d <= b;
+  const inIso = (t, a, b) => inDay(ymd(new Date(t)), a, b);
+
+  // Everything for one window [a, b].
+  const windowStats = (a, b) => {
+    const wm = moods.filter((m) => inDay(m.entry_date, a, b));
+    const wa = assessments.filter((x) => inIso(x.created_at, a, b));
+    const wj = journals.filter((x) => inIso(x.created_at, a, b));
+    const wc = chatChecks.filter((x) => inIso(x.created_at, a, b));
+    const wb = crisisBookings.filter((x) => inIso(x.schedule, a, b));
+    const wq = crisisQueue.filter((x) => inIso(x.created_at, a, b));
+    const we = escalations.filter((x) => inIso(x.created_at, a, b));
+    const monitoredSet = new Set([...wm.map((m) => m.user_id), ...wa.map((x) => x.user_id), ...manual]);
+    const assessFlagged = new Set(wa.filter((x) => x.safety_flag).map((x) => x.user_id));
+    const flaggedSet = new Set([...assessFlagged, ...manual]);
+    const assessed = uniq(wa);
+    const latest = new Map();
+    for (const m of wm) latest.set(m.user_id, Number(m.mood_level));
+    const levels = [...latest.values()];
+    return {
+      active: uniq(wm),
+      monitored: monitoredSet.size,
+      flagged: flaggedSet.size,
+      check_ins: wm.length,
+      assessments: wa.length,
+      assessed,
+      assessment_flagged: assessFlagged.size,
+      elevated: uniq(wa.filter((x) => x.overall_band === 'elevated')),
+      wellness_index: levels.length >= MIN_MONITORED ? Math.round((levels.filter((v) => v >= 3).length / levels.length) * 100) : null,
+      journal_entries: wj.length,
+      journal_flagged: wj.filter((j) => j.risk_flag).length,
+      companion_flagged: wc.filter((c) => c.crisis_detected).length,
+      crisis_sessions: wb.length,
+      crisis_queue: wq.length,
+      escalations: we.length,
+      crisis_people: new Set([...wb.map((x) => x.resident_id), ...wq.map((x) => x.user_id)]).size,
+      moods: wm,
+    };
+  };
+  const cur = windowStats(curStart, today);
+  const prev = windowStats(prevStart, prevEnd);
+
+  // Monitoring level: flagged / monitored. No monitored residents = no data
+  // (which is NOT the same as no distress).
+  let level = cur.monitored === 0 ? 'no_data' : riskBandFor(cur.flagged, cur.monitored);
+  const limitedSample = cur.monitored > 0 && cur.monitored < MIN_MONITORED;
+
+  const weekly = [];
+  for (let i = 0; i < 12; i += 1) {
+    const start = addDays(firstWeek, 7 * i);
+    const end = addDays(start, 6);
+    const rows = moods.filter((m) => inDay(m.entry_date, start, end));
+    const latest = new Map();
+    for (const m of rows) latest.set(m.user_id, Number(m.mood_level));
+    const levels = [...latest.values()];
+    const prevMonth = i > 0 ? addDays(firstWeek, 7 * (i - 1)).slice(5, 7) : null;
+    weekly.push({
+      label: prevMonth === start.slice(5, 7) ? fmt(start, { day: 'numeric' }) : fmt(start, { month: 'short', day: 'numeric' }),
+      range_label: `${fmt(start, { month: 'short', day: 'numeric' })} – ${fmt(end, { month: 'short', day: 'numeric', year: 'numeric' })}${end > today ? ' (so far)' : ''}`,
+      active_residents: latest.size,
+      check_ins: rows.length,
+      wellness_index: levels.length >= MIN_MONITORED ? Math.round((levels.filter((v) => v >= 3).length / levels.length) * 100) : null,
+    });
+  }
+  const monthly = [];
+  for (let i = 0; i < 6; i += 1) {
+    const d = new Date(`${sixMonthsAgo}T12:00:00+08:00`);
+    d.setUTCMonth(d.getUTCMonth() + i);
+    const month = ymd(d).slice(0, 7);
+    const rows = moods.filter((m) => m.entry_date.slice(0, 7) === month);
+    monthly.push({
+      label: fmt(`${month}-01`, { month: 'short' }),
+      range_label: `${fmt(`${month}-01`, { month: 'long', year: 'numeric' })}${month === today.slice(0, 7) ? ' (so far)' : ''}`,
+      active_residents: uniq(rows),
+      check_ins: rows.length,
+    });
+  }
+
+  const moodCounts = {};
+  for (const m of cur.moods) moodCounts[m.mood_label || 'Unlabeled'] = (moodCounts[m.mood_label || 'Unlabeled'] || 0) + 1;
+  const moodDistribution = cur.active >= MIN_MONITORED
+    ? Object.entries(moodCounts).sort((a, b) => b[1] - a[1]).map(([mood, count]) => ({ mood, share: Math.round((count / cur.check_ins) * 100) }))
+    : null;
+
+  const side = (s) => ({
+    active_residents: s.active,
+    monitored_residents: s.monitored,
+    mood_check_ins: s.check_ins,
+    assessments_taken: s.assessments,
+    flagged_residents: people(s.flagged),
+    flagged_rate: pct(s.flagged, s.monitored),
+    assessment_flag_rate: pct(s.assessment_flagged, s.assessed),
+    elevated_band_rate: pct(s.elevated, s.assessed),
+    engagement_rate: ids.length >= MIN_MONITORED ? Math.round((s.active / ids.length) * 100) : null,
+    wellness_index: s.wellness_index,
+  });
+
+  return {
+    barangay,
+    range: rangeKey,
+    period: { from: fmt(curStart, { month: 'short', day: 'numeric' }), to: fmt(today, { month: 'short', day: 'numeric', year: 'numeric' }), days: rangeDays },
+    previous_period: { from: fmt(prevStart, { month: 'short', day: 'numeric' }), to: fmt(prevEnd, { month: 'short', day: 'numeric', year: 'numeric' }) },
+    min_group_size: MIN_MONITORED,
+    registered_residents: ids.length,
+    level,
+    limited_sample: limitedSample,
+    current: side(cur),
+    previous: side(prev),
+    weekly,
+    monthly,
+    mood_distribution: moodDistribution,
+    distress: {
+      residents_assessed: people(cur.assessed),
+      assessment_flagged_residents: people(cur.assessment_flagged),
+      manually_flagged_residents: people(manual.size),
+      journal_entries: cur.journal_entries,
+      journal_entries_flagged: cur.journal_flagged,
+      previous_journal_entries_flagged: prev.journal_flagged,
+      companion_messages_flagged: cur.companion_flagged,
+      previous_companion_messages_flagged: prev.companion_flagged,
+    },
+    crisis: {
+      crisis_sessions: cur.crisis_sessions,
+      crisis_queue_requests: cur.crisis_queue,
+      psychologist_escalations: cur.escalations,
+      residents_in_crisis_workflows: people(cur.crisis_people),
+      previous_crisis_sessions: prev.crisis_sessions + prev.crisis_queue,
+    },
+  };
+}
+
+// Resident risk alerts, case management and psychologist referrals (server/riskCases.js).
+const risk = require('./riskCases').createRiskModule({
+  supabase, app, requireAuth, requireRole, getOwnBarangayId, getLguUserIdForBarangay, notifyUser,
+});
+
+// GET /lgu/me/monitoring?range=week|month|quarter -- the Barangay
+// Administrator's own barangay only (taken from their account, never from
+// the request).
+app.get('/lgu/me/monitoring', requireAuth, requireRole('lgu'), async (req, res) => {
+  const rangeKey = HEATMAP_RANGE_DAYS[req.query.range] ? req.query.range : 'week';
+  try {
+    const barangayId = await getOwnBarangayId(req.user.user_id);
+    if (!barangayId) return res.status(404).json({ error: 'Account not found' });
+    const out = await computeBarangayAnalytics(barangayId, rangeKey);
+    if (!out) return res.status(404).json({ error: 'Barangay not found' });
+    res.json(out);
+  } catch (err) {
+    console.error('[lgu monitoring]', err.message);
+    res.status(500).json({ error: 'Could not load monitoring data.' });
+  }
+});
+
+// GET /admin/barangays/:id/analytics?range=week|month|quarter -- the same
+// aggregated view for any barangay, for the Super Admin.
+app.get('/admin/barangays/:id/analytics', requireAuth, requireRole('admin'), async (req, res) => {
+  const rangeKey = HEATMAP_RANGE_DAYS[req.query.range] ? req.query.range : 'week';
+  try {
+    const out = await computeBarangayAnalytics(Number(req.params.id), rangeKey);
+    if (!out) return res.status(404).json({ error: 'Barangay not found' });
+    res.json(out);
+  } catch (err) {
+    console.error('[admin analytics]', err.message);
+    res.status(500).json({ error: 'Could not load barangay analytics.' });
+  }
+});
+
 
 // ===========================================================================
 // Subscription lifecycle: manual renewal with admin approval.
@@ -3702,7 +4296,7 @@ async function logSubscriptionHistory(row) {
 async function notifyBarangay(barangayId, title, body) {
   const lguUserId = await getLguUserIdForBarangay(barangayId);
   if (!lguUserId) return;
-  const { error } = await supabase.from('Notification').insert([{
+  const { error } = await sendNotifications([{
     user_id: lguUserId, type: 'system', title, body, link: '/lgu/subscription', read: false,
   }]);
   if (error) console.error('[subscription] notify barangay failed:', error.message);
@@ -3711,7 +4305,7 @@ async function notifyBarangay(barangayId, title, body) {
 async function notifySubscriptionAdmins(title, body) {
   const { data: admins } = await supabase.from('User').select('user_id').eq('role', 'admin');
   if (!admins?.length) return;
-  const { error } = await supabase.from('Notification').insert(admins.map((a) => ({
+  const { error } = await sendNotifications(admins.map((a) => ({
     user_id: a.user_id, type: 'system', title, body, link: '/admin/subscriptions', read: false,
   })));
   if (error) console.error('[subscription] notify admins failed:', error.message);
@@ -4330,7 +4924,8 @@ app.get('/lgu/me/subscription/history', requireAuth, requireRole('lgu'), async (
 app.get('/lgu/citywide-overview', requireAuth, requireRole('lgu'), async (req, res) => {
   const rangeDays = HEATMAP_RANGE_DAYS[req.query.range] || HEATMAP_RANGE_DAYS.week;
   try {
-    res.json(await computeCitywideOverview(rangeDays));
+    // Their own barangay is never suppressed: they already see its flagged residents.
+    res.json(await computeCitywideOverview(rangeDays, { exceptBarangayId: await getOwnBarangayId(req.user.user_id) }));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -5246,7 +5841,7 @@ app.post('/bookings/:id/resend-payment-notification', requireAuth, requireRole('
     return res.status(409).json({ error: 'This session is already paid for' });
   }
 
-  const { error } = await supabase.from('Notification').insert([{
+  const { error } = await sendNotifications([{
     user_id: booking.resident_id,
     type: 'system',
     title: 'Payment reminder',
@@ -5290,7 +5885,7 @@ app.patch('/bookings/:id/psychologist-reschedule', requireAuth, requireRole('psy
 
   // Best-effort: the reschedule already succeeded either way, so a failed
   // notification insert shouldn't fail this response.
-  await supabase.from('Notification').insert([{
+  await sendNotifications([{
     user_id: data.booking.resident_id,
     type: 'system',
     title: 'Session rescheduled',
@@ -5366,7 +5961,7 @@ app.put('/bookings/:id/notes', requireAuth, requireRole('psychologist'), async (
   // (new or edited) -- notes are visible to them via GET above, so this is
   // just the heads-up that there's something new to read.
   const notifyResident = () => {
-    supabase.from('Notification').insert([{
+    sendNotifications([{
       user_id: booking.resident_id,
       type: 'system',
       title: 'Session notes added',
@@ -5420,7 +6015,7 @@ app.post('/bookings/:id/escalate', requireAuth, requireRole('psychologist'), asy
 
   const { data: booking, error: findError } = await supabase
     .from('Booking')
-    .select('psychologist_id')
+    .select('psychologist_id, resident_id')
     .eq('booking_id', req.params.id)
     .single();
 
@@ -5433,10 +6028,11 @@ app.post('/bookings/:id/escalate', requireAuth, requireRole('psychologist'), asy
     .select();
 
   if (error) return res.status(500).json({ error: error.message });
+  risk.raiseForResident(booking.resident_id); // critical alert for the resident's barangay
 
   const { data: admins } = await supabase.from('User').select('user_id').eq('role', 'admin');
   if (admins && admins.length > 0) {
-    await supabase.from('Notification').insert(
+    await sendNotifications(
       admins.map((a) => ({
         user_id: a.user_id,
         type: 'system',
@@ -5672,7 +6268,7 @@ async function postInquiryMessage({ residentId, psychologistId, senderRole, body
           .from('Inquiry_Thread').select('resolved_at')
           .eq('resident_id', residentId).eq('psychologist_id', psychologistId).maybeSingle();
         const isNewInquiry = !prev || Boolean(thread?.resolved_at);
-        await supabase.from('Notification').insert([{
+        await sendNotifications([{
           user_id: psychUserId,
           type: 'message',
           title: isNewInquiry ? `New inquiry from ${senderName || 'a resident'}` : `New message from ${senderName || 'a resident'}`,
@@ -5681,7 +6277,7 @@ async function postInquiryMessage({ residentId, psychologistId, senderRole, body
           read: false,
         }]);
       } else if (senderRole === 'psychologist') {
-        await supabase.from('Notification').insert([{
+        await sendNotifications([{
           user_id: residentId,
           type: 'message',
           title: `${senderName || 'Your psychologist'} replied to your inquiry`,
@@ -6050,7 +6646,7 @@ app.post('/psychologists/me/inquiries/:residentId/reopen', requireAuth, requireR
 // An "orphaned" used credit (used but no booking references it) means the ledger and the
 // bookings table drifted apart — the exact failure mode a racy or non-atomic claim
 // could cause; see db/create_booking_transaction.sql for how claiming is made atomic.
-app.get('/care-credits/reconciliation', async (req, res) => {
+app.get('/care-credits/reconciliation', requireAuth, requireRole('admin'), async (req, res) => {
   const { barangay_id } = req.query;
 
   let query = supabase.from('Care_Credit').select('credit_id, barangay_id, amount, status');
@@ -6344,7 +6940,7 @@ app.post('/admin/subscriptions/:barangayId', requireAuth, requireRole('admin'), 
   // Best-effort: the subscription change already succeeded either way.
   const lguUserId = await getLguUserIdForBarangay(req.params.barangayId);
   if (lguUserId) {
-    await supabase.from('Notification').insert([{
+    await sendNotifications([{
       user_id: lguUserId,
       type: 'system',
       title: 'Subscription updated',
@@ -6385,7 +6981,7 @@ app.post('/admin/subscriptions/:barangayId/assign', requireAuth, requireRole('ad
     const sub = await applySubscriptionPlan(req.params.barangayId, plan_id, 'admin');
     const lguUserId = await getLguUserIdForBarangay(req.params.barangayId);
     if (lguUserId) {
-      await supabase.from('Notification').insert([{
+      await sendNotifications([{
         user_id: lguUserId,
         type: 'system',
         title: 'Subscription plan assigned',
@@ -6605,12 +7201,21 @@ app.get('/admin/platform-report', requireAuth, requireRole('admin'), async (req,
 });
 
 // GET /jitsi-token/:bookingId?name=Joan&role=resident
-app.get('/jitsi-token/:bookingId', (req, res) => {
+app.get('/jitsi-token/:bookingId', requireAuth, async (req, res) => {
   const { bookingId } = req.params;
-  const { name, role } = req.query;
+  // Only the resident and the psychologist on this booking may join, and only
+  // once it is confirmed. Name and role come from their account, not the URL.
+  const { data: booking } = await supabase
+    .from('Booking').select('resident_id, status, Psychologist(user_id)').eq('booking_id', bookingId).maybeSingle();
+  if (!booking) return res.status(404).json({ error: 'Session not found' });
+  const isResident = booking.resident_id === req.user.user_id;
+  const isPsychologist = booking.Psychologist?.user_id === req.user.user_id;
+  if (!isResident && !isPsychologist) return res.status(403).json({ error: 'You are not part of this session' });
+  if (booking.status !== 'confirmed') return res.status(409).json({ error: 'This session is not confirmed yet' });
+  const name = req.user.name;
 
   const roomName = `openup-booking-${bookingId}`;
-  const isModerator = role === 'psychologist'; // psychologist moderates the session
+  const isModerator = isPsychologist; // psychologist moderates the session
 
   const payload = {
     aud: 'jitsi',
@@ -6791,12 +7396,25 @@ app.patch('/group-sessions/:id/reschedule', requireAuth, requireRole('psychologi
 });
 
 // Reuses the same JWT-signing logic as /jitsi-token, but keyed by group_session_id
-app.get('/group-session-token/:groupSessionId', (req, res) => {
+app.get('/group-session-token/:groupSessionId', requireAuth, async (req, res) => {
   const { groupSessionId } = req.params;
-  const { name, role } = req.query;
+  // Only the hosting psychologist and residents who joined get a token.
+  const { data: gs } = await supabase
+    .from('Group_Session').select('group_session_id, status, Psychologist(user_id)').eq('group_session_id', groupSessionId).maybeSingle();
+  if (!gs) return res.status(404).json({ error: 'Group session not found' });
+  const isHost = gs.Psychologist?.user_id === req.user.user_id;
+  let isParticipant = false;
+  if (!isHost) {
+    const { data: part } = await supabase.from('Group_Session_Participant')
+      .select('participant_id').eq('group_session_id', groupSessionId).eq('resident_id', req.user.user_id).maybeSingle();
+    isParticipant = Boolean(part);
+  }
+  if (!isHost && !isParticipant) return res.status(403).json({ error: 'Join this group session first' });
+  if (gs.status && gs.status !== 'scheduled') return res.status(409).json({ error: 'This group session is no longer open' });
+  const name = req.user.name;
 
   const roomName = `openup-group-${groupSessionId}`;
-  const isModerator = role === 'psychologist';
+  const isModerator = isHost;
 
   const payload = {
     aud: 'jitsi',
@@ -6879,6 +7497,12 @@ async function createAccount({ name, email, passwordHash, role, barangay_id, lic
       await supabase.from('User').delete().eq('user_id', data.user_id);
       return { error: psychError };
     }
+  }
+  if (role === 'resident' && data.barangay_id) {
+    getLguUserIdForBarangay(data.barangay_id).then((lguId) => lguId && sendNotifications({
+      user_id: lguId, title: 'New resident registered', body: 'A new resident from your barangay joined OpenUp.',
+      link: '/lgu/residents', topic: 'residents', category: 'update', dedupe_key: `new-resident:${data.user_id}`,
+    })).catch(() => {});
   }
   return { user: data };
 }
@@ -7374,69 +7998,161 @@ app.post('/trusted-contacts/:id/alert', requireAuth, async (req, res) => {
 });
 
 // GET /consent/me -- the logged-in user's consent status for the CURRENT
-// Privacy Policy version. "required" tells the app to show the consent screen.
+// Privacy Policy version. "required" tells the app to show the consent screen;
+// only then is the policy text included.
 app.get('/consent/me', requireAuth, async (req, res) => {
   const applies = CONSENT_ROLES.has(req.user.role);
+  let state;
+  try { state = await getPolicyState(audienceFor(req.user.role)); } catch (err) { return res.status(500).json({ error: err.message }); }
+  const current = state.current;
   const { data, error } = await supabase
     .from('User_Consent')
-    .select('status, policy_version, consented_at, updated_at')
+    .select('*')
     .eq('user_id', req.user.user_id)
     .maybeSingle();
   if (error) {
     if (/User_Consent/.test(error.message)) {
-      return res.json({ applies, required: false, current_version: PRIVACY_POLICY_VERSION, setup_error: 'Run db/privacy_consent.sql to enable Privacy & Consent.' });
+      return res.json({ applies, required: false, current_version: current.version, setup_error: 'Run db/privacy_consent.sql to enable Privacy & Consent.' });
     }
     return res.status(500).json({ error: error.message });
   }
-  const accepted = Boolean(data && data.status === 'accepted' && data.policy_version === PRIVACY_POLICY_VERSION);
+  const accepted = consentIsCurrent(data, state);
+  const required = applies && !accepted;
   res.json({
     applies,
-    required: applies && !accepted,
-    current_version: PRIVACY_POLICY_VERSION,
+    required,
+    current_version: current.version,
+    policy: {
+      version: current.version,
+      title: current.title,
+      effective_date: current.effective_date,
+      summary_of_changes: current.summary_of_changes,
+      managed: state.managed,
+      audience: state.audience,
+      content: required && state.managed ? await getPolicyContent(current.version) : undefined,
+    },
     status: data?.status || null,
     // accepted an older version -> show "the policy was updated" wording
-    outdated: Boolean(data && data.status === 'accepted' && data.policy_version !== PRIVACY_POLICY_VERSION),
+    outdated: Boolean(data && data.status === 'accepted' && !accepted),
     policy_version: data?.policy_version || null,
     consented_at: data?.consented_at || null,
     updated_at: data?.updated_at || null,
+    optional_consents: optionalConsentsOf(data),
   });
 });
 
-async function recordConsent(user, action) {
+// Keeps only the known optional permissions, as true/false.
+function cleanOptionalConsents(input, base = {}) {
+  const out = { ...base };
+  for (const k of OPTIONAL_CONSENT_KEYS) {
+    if (input && typeof input[k] === 'boolean') out[k] = input[k];
+    else if (typeof out[k] !== 'boolean') out[k] = false;
+  }
+  return out;
+}
+
+async function recordConsent(user, action, { version, optional, details } = {}) {
   const now = new Date().toISOString();
   const row = {
     user_id: user.user_id,
     role: user.role,
     status: action,
-    policy_version: PRIVACY_POLICY_VERSION,
+    policy_version: version,
     updated_at: now,
     ...(action === 'accepted' ? { consented_at: now } : {}),
+    ...(optional ? { optional_consents: optional } : {}),
   };
   // One row per user: upsert, never insert a second record.
-  const { data, error } = await supabase
+  let result = await supabase
     .from('User_Consent').upsert([row], { onConflict: 'user_id' })
-    .select('status, policy_version, consented_at, updated_at').single();
-  if (error) return { error };
+    .select('*').single();
+  if (result.error && optional && /optional_consents/.test(result.error.message)) {
+    // db/privacy_enhancements.sql not run yet: save the main consent anyway.
+    delete row.optional_consents;
+    result = await supabase.from('User_Consent').upsert([row], { onConflict: 'user_id' }).select('*').single();
+  }
+  if (result.error) return { error: result.error };
   consentCache.delete(Number(user.user_id));
-  const { error: logError } = await supabase.from('User_Consent_Event').insert([{
-    user_id: user.user_id, role: user.role, action, policy_version: PRIVACY_POLICY_VERSION,
-  }]);
-  if (logError) console.error('[consent] could not log event:', logError.message);
-  return { data };
+  await logConsentEvent(user, action, version, details || (optional ? { optional_consents: optional } : null));
+  return { data: result.data };
 }
 
-// POST /consent/me  { decision: 'accepted' | 'declined', policy_version }
+async function logConsentEvent(user, action, version, details) {
+  const event = { user_id: user.user_id, role: user.role, action, policy_version: version };
+  let { error } = await supabase.from('User_Consent_Event').insert([details ? { ...event, details } : event]);
+  if (error && details && /details/.test(error.message)) {
+    ({ error } = await supabase.from('User_Consent_Event').insert([event]));
+  }
+  if (error) console.error('[consent] could not log event:', error.message);
+}
+
+const consentResponse = (data) => ({
+  status: data.status,
+  policy_version: data.policy_version,
+  consented_at: data.consented_at,
+  updated_at: data.updated_at,
+  optional_consents: optionalConsentsOf(data),
+});
+
+// POST /consent/me  { decision: 'accepted' | 'declined', policy_version, optional_consents? }
 app.post('/consent/me', requireAuth, async (req, res) => {
   if (!CONSENT_ROLES.has(req.user.role)) return res.status(400).json({ error: 'Consent is not required for this account.' });
   const decision = req.body?.decision;
   if (!['accepted', 'declined'].includes(decision)) return res.status(400).json({ error: "decision must be 'accepted' or 'declined'" });
+  let state;
+  try { state = await getPolicyState(audienceFor(req.user.role)); } catch (err) { return res.status(500).json({ error: err.message }); }
   // The user must be agreeing to the version they were actually shown.
-  if (decision === 'accepted' && req.body?.policy_version !== PRIVACY_POLICY_VERSION) {
-    return res.status(409).json({ error: 'The Privacy Policy was just updated. Please review the latest version.', current_version: PRIVACY_POLICY_VERSION });
+  if (decision === 'accepted' && req.body?.policy_version !== state.current.version) {
+    return res.status(409).json({ error: 'The Privacy Policy was just updated. Please review the latest version.', current_version: state.current.version });
   }
-  const { data, error } = await recordConsent(req.user, decision);
+  const { data: existing } = await supabase.from('User_Consent').select('*').eq('user_id', req.user.user_id).maybeSingle();
+  // Optional permissions are only changed when the user chose them here;
+  // declining the policy turns them all off.
+  const base = optionalConsentsOf(existing) || {};
+  const optional = decision === 'declined'
+    ? cleanOptionalConsents(Object.fromEntries(OPTIONAL_CONSENT_KEYS.map((k) => [k, false])))
+    : cleanOptionalConsents(req.body?.optional_consents, base);
+  const { data, error } = await recordConsent(req.user, decision, { version: state.current.version, optional });
   if (error) return res.status(500).json({ error: error.message });
-  res.json({ ...data, required: decision !== 'accepted', current_version: PRIVACY_POLICY_VERSION });
+  res.json({ ...consentResponse(data), required: decision !== 'accepted', current_version: state.current.version });
+});
+
+// PATCH /consent/me/optional { key, value } -- turn one optional permission on
+// or off. The main consent stays as it is.
+app.patch('/consent/me/optional', requireAuth, async (req, res) => {
+  if (!CONSENT_ROLES.has(req.user.role)) return res.status(400).json({ error: 'Consent is not required for this account.' });
+  const { key, value } = req.body || {};
+  if (!OPTIONAL_CONSENT_KEYS.includes(key) || typeof value !== 'boolean') {
+    return res.status(400).json({ error: `key must be one of ${OPTIONAL_CONSENT_KEYS.join(', ')} and value true or false` });
+  }
+  if (key === 'share_wellness' && req.user.role !== 'resident') {
+    return res.status(400).json({ error: 'Only residents share wellness data.' });
+  }
+  const { data: existing, error: readError } = await supabase.from('User_Consent').select('*').eq('user_id', req.user.user_id).maybeSingle();
+  if (readError) return res.status(500).json({ error: readError.message });
+  let state;
+  try { state = await getPolicyState(audienceFor(req.user.role)); } catch (err) { return res.status(500).json({ error: err.message }); }
+  if (!consentIsCurrent(existing, state)) return res.status(403).json(CONSENT_REQUIRED_BODY);
+  const current = optionalConsentsOf(existing);
+  if (current === null) return res.status(503).json({ error: 'Optional permissions are not set up yet. Ask the administrator to run db/privacy_enhancements.sql.' });
+  const optional = cleanOptionalConsents({ [key]: value }, current);
+  const { data, error } = await supabase.from('User_Consent')
+    .update({ optional_consents: optional, updated_at: new Date().toISOString() })
+    .eq('user_id', req.user.user_id).select('*').single();
+  if (error) return res.status(500).json({ error: error.message });
+  await logConsentEvent(req.user, 'optional_updated', existing.policy_version, { key, value });
+  res.json(consentResponse(data));
+});
+
+// GET /consent/me/history -- every consent decision this user has made.
+app.get('/consent/me/history', requireAuth, async (req, res) => {
+  const { data, error } = await supabase.from('User_Consent_Event')
+    .select('*').eq('user_id', req.user.user_id)
+    .order('created_at', { ascending: false }).limit(100);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json((data || []).map((e) => ({
+    action: e.action, policy_version: e.policy_version, created_at: e.created_at, details: e.details || null,
+  })));
 });
 
 // POST /consent/me/withdraw -- the user takes back their consent. Their
@@ -7445,9 +8161,272 @@ app.post('/consent/me', requireAuth, async (req, res) => {
 app.post('/consent/me/withdraw', requireAuth, async (req, res) => {
   if (!CONSENT_ROLES.has(req.user.role)) return res.status(400).json({ error: 'Consent is not required for this account.' });
   if (req.body?.confirm !== true) return res.status(400).json({ error: 'Please confirm that you want to withdraw your consent.' });
-  const { data, error } = await recordConsent(req.user, 'withdrawn');
+  const { data: existing } = await supabase.from('User_Consent').select('*').eq('user_id', req.user.user_id).maybeSingle();
+  const off = optionalConsentsOf(existing) === null ? undefined
+    : cleanOptionalConsents(Object.fromEntries(OPTIONAL_CONSENT_KEYS.map((k) => [k, false])));
+  const { data, error } = await recordConsent(req.user, 'withdrawn', {
+    version: existing?.policy_version || (await getPolicyState(audienceFor(req.user.role))).current.version,
+    optional: off,
+  });
   if (error) return res.status(500).json({ error: error.message });
-  res.json({ ...data, required: true, current_version: PRIVACY_POLICY_VERSION });
+  res.json({ ...consentResponse(data), required: true });
+});
+
+// ---------------------------------------------------------------------------
+// Privacy Policy (public) and version management (admin)
+// ---------------------------------------------------------------------------
+// GET /privacy/policy/current -- the policy in force. Public: anyone can read it.
+app.get('/privacy/policy/current', async (req, res) => {
+  try {
+    const state = await getPolicyState(req.query.for === 'lgu' ? 'lgu' : 'general');
+    const content = state.managed ? await getPolicyContent(state.current.version) : null;
+    res.json({ ...state.current, managed: state.managed, audience: state.audience, content });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /privacy/policy/history -- published versions (no text), newest first.
+app.get('/privacy/policy/history', async (req, res) => {
+  const { data, error } = await supabase.from('Privacy_Policy_Version')
+    .select('*').eq('status', 'published').order('published_at', { ascending: false });
+  if (error) return res.json([]);
+  const audience = req.query.for === 'lgu' ? 'lgu' : 'general';
+  res.json(data.filter((v) => (v.audience || 'general') === audience).map((v) => ({
+    version: v.version, title: v.title, summary_of_changes: v.summary_of_changes,
+    effective_date: v.effective_date, requires_reconsent: v.requires_reconsent, published_at: v.published_at,
+  })));
+});
+
+const VERSION_FIELDS = ['version', 'title', 'summary_of_changes', 'content', 'effective_date', 'requires_reconsent', 'audience'];
+function pickVersionFields(body) {
+  const out = {};
+  for (const k of VERSION_FIELDS) if (body?.[k] !== undefined) out[k] = body[k];
+  if (out.version !== undefined) out.version = String(out.version).trim();
+  if (out.title !== undefined) out.title = String(out.title).trim();
+  if (out.requires_reconsent !== undefined) out.requires_reconsent = out.requires_reconsent === true;
+  if (out.effective_date === '') out.effective_date = null;
+  if (out.audience !== undefined) out.audience = out.audience === 'lgu' ? 'lgu' : 'general';
+  return out;
+}
+
+// GET /admin/privacy/versions -- every version with how many users accepted it.
+app.get('/admin/privacy/versions', requireAuth, requireRole('admin'), async (req, res) => {
+  const { data, error } = await supabase.from('Privacy_Policy_Version')
+    .select('*').order('created_at', { ascending: false });
+  if (error) return res.status(500).json({ error: /Privacy_Policy_Version/.test(error.message) ? 'Run db/privacy_enhancements.sql to manage policy versions.' : error.message });
+  const { data: consents } = await supabase.from('User_Consent').select('policy_version, status');
+  const counts = {};
+  for (const c of consents || []) {
+    if (c.status !== 'accepted') continue;
+    counts[c.policy_version] = (counts[c.policy_version] || 0) + 1;
+  }
+  const states = {};
+  for (const aud of ['general', 'lgu']) {
+    try { states[aud] = await getPolicyState(aud); } catch { states[aud] = LEGACY_POLICY_STATE; }
+  }
+  res.json(data.map((v) => ({
+    ...v,
+    audience: v.audience || 'general',
+    accepted_count: counts[v.version] || 0,
+    is_current: v.status === 'published' && v.version === states[v.audience || 'general'].current.version,
+  })));
+});
+
+// POST /admin/privacy/versions -- save a new DRAFT. Drafts are not shown to users.
+app.post('/admin/privacy/versions', requireAuth, requireRole('admin'), async (req, res) => {
+  const fields = pickVersionFields(req.body);
+  if (!fields.version || !fields.content?.trim()) return res.status(400).json({ error: 'Version number and policy text are required.' });
+  const { data, error } = await supabase.from('Privacy_Policy_Version')
+    .insert([{ ...fields, status: 'draft', created_by: req.user.user_id }]).select('*').single();
+  if (error) {
+    if (/duplicate|unique/i.test(error.message)) return res.status(409).json({ error: `Version ${fields.version} already exists.` });
+    return res.status(500).json({ error: error.message });
+  }
+  res.status(201).json(data);
+});
+
+// PATCH /admin/privacy/versions/:id -- edit a draft. Published text never changes.
+app.patch('/admin/privacy/versions/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  const { data: v } = await supabase.from('Privacy_Policy_Version').select('status').eq('version_id', req.params.id).maybeSingle();
+  if (!v) return res.status(404).json({ error: 'Version not found' });
+  if (v.status !== 'draft') return res.status(409).json({ error: 'Published versions cannot be edited. Create a new version instead.' });
+  const fields = pickVersionFields(req.body);
+  if (fields.version === '' || (fields.content !== undefined && !String(fields.content).trim())) {
+    return res.status(400).json({ error: 'Version number and policy text are required.' });
+  }
+  const { data, error } = await supabase.from('Privacy_Policy_Version')
+    .update({ ...fields, updated_at: new Date().toISOString() }).eq('version_id', req.params.id).select('*').single();
+  if (error) {
+    if (/duplicate|unique/i.test(error.message)) return res.status(409).json({ error: `Version ${fields.version} already exists.` });
+    return res.status(500).json({ error: error.message });
+  }
+  res.json(data);
+});
+
+// DELETE /admin/privacy/versions/:id -- discard a draft (never a published version).
+app.delete('/admin/privacy/versions/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  const { data: v } = await supabase.from('Privacy_Policy_Version').select('status').eq('version_id', req.params.id).maybeSingle();
+  if (!v) return res.status(404).json({ error: 'Version not found' });
+  if (v.status !== 'draft') return res.status(409).json({ error: 'Published versions are kept on record and cannot be deleted.' });
+  const { error } = await supabase.from('Privacy_Policy_Version').delete().eq('version_id', req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ deleted: true });
+});
+
+// POST /admin/privacy/versions/:id/publish -- make a draft the current policy.
+// If it requires re-consent, every user is asked to agree on their next visit.
+app.post('/admin/privacy/versions/:id/publish', requireAuth, requireRole('admin'), async (req, res) => {
+  if (req.body?.confirm !== true) return res.status(400).json({ error: 'Please confirm publishing.' });
+  const { data: v } = await supabase.from('Privacy_Policy_Version').select('*').eq('version_id', req.params.id).maybeSingle();
+  if (!v) return res.status(404).json({ error: 'Version not found' });
+  if (v.status !== 'draft') return res.status(409).json({ error: 'This version is already published.' });
+  const now = new Date().toISOString();
+  const { data, error } = await supabase.from('Privacy_Policy_Version')
+    .update({ status: 'published', published_at: now, published_by: req.user.user_id, updated_at: now, effective_date: v.effective_date || now.slice(0, 10) })
+    .eq('version_id', req.params.id).select('*').single();
+  if (error) return res.status(500).json({ error: error.message });
+  clearPolicyCache();
+  res.json(data);
+});
+
+// ---------------------------------------------------------------------------
+// Data subject rights: requests and "download my data"
+// ---------------------------------------------------------------------------
+const DATA_REQUEST_TYPES = ['access', 'correction', 'deletion', 'assistance'];
+const DATA_REQUEST_LABEL = { access: 'access', correction: 'correction', deletion: 'deletion', assistance: 'privacy assistance' };
+
+// POST /privacy/me/requests { request_type, details }
+app.post('/privacy/me/requests', requireAuth, requireRole('resident', 'psychologist', 'lgu'), async (req, res) => {
+  const type = req.body?.request_type;
+  const details = String(req.body?.details || '').trim().slice(0, 2000);
+  if (!DATA_REQUEST_TYPES.includes(type)) return res.status(400).json({ error: 'Choose a request type.' });
+  if (type === 'correction' && !details) return res.status(400).json({ error: 'Tell us what needs to be corrected.' });
+  const { data: open } = await supabase.from('Data_Request').select('request_id')
+    .eq('user_id', req.user.user_id).eq('request_type', type).in('status', ['pending', 'in_review']).limit(1);
+  if (open?.length) return res.status(409).json({ error: 'You already have an open request of this type.' });
+  const { data, error } = await supabase.from('Data_Request')
+    .insert([{ user_id: req.user.user_id, role: req.user.role, request_type: type, details: details || null }])
+    .select('*').single();
+  if (error) return res.status(500).json({ error: /Data_Request/.test(error.message) ? 'Data requests are not set up yet.' : error.message });
+  // Admins are told a request exists -- not who sent it or what it says.
+  const { data: admins } = await supabase.from('User').select('user_id').eq('role', 'admin');
+  if (admins?.length) {
+    await sendNotifications(admins.map((a) => ({
+      user_id: a.user_id, type: 'system', title: 'New privacy request',
+      body: 'A user submitted a privacy request. Review it in Data Requests.', link: '/admin/privacy?tab=requests', read: false,
+    })));
+  }
+  res.status(201).json(data);
+});
+
+app.get('/privacy/me/requests', requireAuth, async (req, res) => {
+  const { data, error } = await supabase.from('Data_Request').select('*')
+    .eq('user_id', req.user.user_id).order('created_at', { ascending: false });
+  if (error) return res.json([]);
+  res.json(data);
+});
+
+app.post('/privacy/me/requests/:id/cancel', requireAuth, async (req, res) => {
+  const { data: r } = await supabase.from('Data_Request').select('user_id, status').eq('request_id', req.params.id).maybeSingle();
+  if (!r || Number(r.user_id) !== Number(req.user.user_id)) return res.status(404).json({ error: 'Request not found' });
+  if (r.status !== 'pending') return res.status(409).json({ error: 'Only pending requests can be cancelled.' });
+  const { data, error } = await supabase.from('Data_Request')
+    .update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('request_id', req.params.id).select('*').single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+// GET /admin/data-requests -- every request with who sent it.
+app.get('/admin/data-requests', requireAuth, requireRole('admin'), async (req, res) => {
+  const { data, error } = await supabase.from('Data_Request').select('*').order('created_at', { ascending: false }).limit(500);
+  if (error) return res.status(500).json({ error: /Data_Request/.test(error.message) ? 'Run db/privacy_enhancements.sql to enable data requests.' : error.message });
+  const ids = [...new Set(data.map((r) => r.user_id))];
+  const { data: users } = ids.length ? await supabase.from('User').select('user_id, name, email').in('user_id', ids) : { data: [] };
+  const byId = new Map((users || []).map((u) => [u.user_id, u]));
+  res.json(data.map((r) => ({ ...r, user_name: byId.get(r.user_id)?.name || null, user_email: byId.get(r.user_id)?.email || null })));
+});
+
+// PATCH /admin/data-requests/:id { status, admin_note }
+app.patch('/admin/data-requests/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  const status = req.body?.status;
+  if (!['in_review', 'completed', 'rejected'].includes(status)) return res.status(400).json({ error: 'Invalid status.' });
+  const note = String(req.body?.admin_note || '').trim().slice(0, 2000);
+  if (status === 'rejected' && !note) return res.status(400).json({ error: 'Give the reason the request is rejected.' });
+  const { data: r } = await supabase.from('Data_Request').select('*').eq('request_id', req.params.id).maybeSingle();
+  if (!r) return res.status(404).json({ error: 'Request not found' });
+  if (['completed', 'rejected', 'cancelled'].includes(r.status)) return res.status(409).json({ error: 'This request is already closed.' });
+  const now = new Date().toISOString();
+  const closing = status !== 'in_review';
+  const { data, error } = await supabase.from('Data_Request').update({
+    status, admin_note: note || r.admin_note, updated_at: now,
+    ...(closing ? { resolved_at: now, resolved_by: req.user.user_id } : {}),
+  }).eq('request_id', req.params.id).select('*').single();
+  if (error) return res.status(500).json({ error: error.message });
+  const word = { in_review: 'is being reviewed', completed: 'has been completed', rejected: 'could not be completed' }[status];
+  await notifyUser(r.user_id, 'Privacy request update', `Your ${DATA_REQUEST_LABEL[r.request_type]} request ${word}. See Privacy Settings for details.`, '/privacy-settings');
+  res.json(data);
+});
+
+// GET /privacy/me/export -- a copy of the user's own data (right to access).
+app.get('/privacy/me/export', requireAuth, async (req, res) => {
+  const uid = req.user.user_id;
+  const out = { generated_at: new Date().toISOString(), note: 'Your personal data held by OpenUp. Keep this file private.' };
+  const grab = async (key, query) => {
+    try {
+      const { data, error } = await query;
+      out[key] = error ? { unavailable: true } : data;
+    } catch { out[key] = { unavailable: true }; }
+  };
+  await grab('account', supabase.from('User').select('user_id, name, email, role, barangay_id, status, created_at').eq('user_id', uid).maybeSingle());
+  await grab('consent', supabase.from('User_Consent').select('*').eq('user_id', uid).maybeSingle());
+  await grab('consent_history', supabase.from('User_Consent_Event').select('*').eq('user_id', uid).order('created_at'));
+  await grab('privacy_requests', supabase.from('Data_Request').select('*').eq('user_id', uid).order('created_at'));
+  await grab('notifications', supabase.from('Notification').select('title, body, created_at, read').eq('user_id', uid).order('created_at'));
+  if (req.user.role === 'resident') {
+    await grab('mood_entries', supabase.from('Mood_Entry').select('*').eq('user_id', uid).order('entry_date'));
+    await grab('voice_journals', supabase.from('Voice_Journal').select('*').eq('user_id', uid).order('created_at'));
+    await grab('assessments', supabase.from('Assessment_Result').select('*').eq('user_id', uid).order('created_at'));
+    await grab('appointments', supabase.from('Booking').select('*').eq('resident_id', uid).order('schedule'));
+    await grab('community_posts', supabase.from('Testimonial').select('*').eq('user_id', uid));
+    await grab('trusted_contacts', supabase.from('Trusted_Contact').select('*').eq('user_id', uid));
+    const { data: convs } = await supabase.from('Crisis_Conversation').select('*').eq('user_id', uid);
+    out.ai_companion_conversations = convs || [];
+    if (convs?.length) {
+      await grab('ai_companion_messages', supabase.from('Crisis_Message')
+        .select('conversation_id, role, content, created_at')
+        .in('conversation_id', convs.map((c) => c.conversation_id)).order('created_at'));
+    }
+  }
+  if (req.user.role === 'psychologist') {
+    await grab('psychologist_profile', supabase.from('Psychologist').select('*').eq('user_id', uid).maybeSingle());
+  }
+  res.setHeader('Content-Disposition', `attachment; filename="openup-my-data-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(out);
+});
+
+// POST /privacy/me/report-export { report } -- staff record that they
+// downloaded or printed a report (the download itself happens in the browser).
+app.post('/privacy/me/report-export', requireAuth, requireRole('admin', 'lgu', 'psychologist'), (req, res) => {
+  const report = String(req.body?.report || 'report').replace(/[^\w -]/g, '').slice(0, 60);
+  writeAudit({ actor: req.user, action: `EXPORT report:${report}`, resourceType: 'report', outcome: 'success', statusCode: 200 });
+  res.json({ logged: true });
+});
+
+// GET /admin/audit-logs?limit&before&action -- newest first. Read-only.
+app.get('/admin/audit-logs', requireAuth, requireRole('admin'), async (req, res) => {
+  const limit = Math.min(Number(req.query.limit) || 100, 500);
+  let q = supabase.from('Audit_Log').select('*').order('created_at', { ascending: false }).limit(limit);
+  if (req.query.before) q = q.lt('created_at', req.query.before);
+  if (req.query.outcome === 'failure' || req.query.outcome === 'success') q = q.eq('outcome', req.query.outcome);
+  if (req.query.role) q = q.eq('actor_role', String(req.query.role));
+  const { data, error } = await q;
+  if (error) return res.status(500).json({ error: /Audit_Log/.test(error.message) ? 'Run db/privacy_enhancements.sql to enable the audit log.' : error.message });
+  const ids = [...new Set(data.map((r) => r.actor_user_id).filter(Boolean))];
+  const { data: users } = ids.length ? await supabase.from('User').select('user_id, name').in('user_id', ids) : { data: [] };
+  const byId = new Map((users || []).map((u) => [u.user_id, u.name]));
+  res.json(data.map((r) => ({ ...r, actor_name: byId.get(r.actor_user_id) || null })));
 });
 
 // GET /auth/me — round-trips the stored token: confirms it's still valid and returns
@@ -7699,13 +8678,24 @@ async function detectCrisisRiskByKeyword(transcript) {
 // generating replies to classify the message directly, as a semantic backstop.
 // Best-effort: if the call fails, this just contributes nothing -- the keyword
 // check in detectCrisisRisk below still stands on its own either way.
+// Runs on the larger model first so it doesn't compete with the companion's
+// replies for the same per-minute limit; if that model is at its limit, the
+// other one is used, so a busy minute never silently skips the safety check.
 async function detectCrisisRiskByLLM(transcript) {
+  for (const model of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']) {
+    const result = await detectCrisisRiskWithModel(transcript, model);
+    if (result !== 'rate_limited') return result;
+  }
+  return false;
+}
+
+async function detectCrisisRiskWithModel(transcript, model) {
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'openai/gpt-oss-20b',
+        model,
         messages: [
           {
             role: 'system',
@@ -7717,6 +8707,7 @@ async function detectCrisisRiskByLLM(transcript) {
         temperature: 0,
       }),
     });
+    if (res.status === 429) return 'rate_limited';
     const data = await res.json();
     const text = data?.choices?.[0]?.message?.content?.trim().toUpperCase() || '';
     return text.startsWith('YES');
@@ -8252,24 +9243,9 @@ app.delete('/voice-journal/:id', requireAuth, async (req, res) => {
 async function escalateCrisis(userId) {
   // Best-effort, fire-and-forget: a notification failure must never block a
   // real crisis escalation. Covers both outcomes below.
-  const notifyLgu = async (title, body) => {
-    try {
-      const { data: resident } = await supabase.from('User').select('name, barangay_id').eq('user_id', userId).single();
-      const lguUserId = resident ? await getLguUserIdForBarangay(resident.barangay_id) : null;
-      if (lguUserId) {
-        await supabase.from('Notification').insert([{
-          user_id: lguUserId,
-          type: 'system',
-          title,
-          body: body(resident.name),
-          link: '/lgu/residents',
-          read: false,
-        }]);
-      }
-    } catch {
-      // never block the real escalation on a notification failure
-    }
-  };
+  // The barangay hears about it through a risk alert + case (with its own
+  // notification), raised once the crisis request or session is saved.
+  const notifyLgu = async () => risk.raiseForResident(userId);
 
   const { data: available, error: findError } = await supabase
     .from('Psychologist')
@@ -8287,7 +9263,7 @@ async function escalateCrisis(userId) {
       .select();
 
     if (queueError) throw queueError;
-    notifyLgu('Crisis escalation queued', (name) => `${name} tried to escalate to a psychologist, but nobody was available -- they're queued.`);
+    notifyLgu('Resident needs follow-up', () => 'A resident in your barangay is waiting for an available psychologist. Open Residents for details.');
     return { matched: false, queued: queued[0] };
   }
 
@@ -8304,12 +9280,12 @@ async function escalateCrisis(userId) {
   if (error) throw error;
 
   await supabase.from('Psychologist').update({ is_available: false }).eq('psychologist_id', psychologistId);
-  notifyLgu('Crisis escalation matched', (name) => `${name} was just matched with a psychologist after a crisis escalation.`);
+  notifyLgu('Resident connected to support', () => 'A resident in your barangay was connected with a psychologist. Open Residents for details.');
 
   return { matched: true, booking: data.booking };
 }
 
-app.post('/crisis-match', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
+app.post('/crisis-match', requireAuth, requireRole('resident'), ownRecordsOnly('body'), async (req, res) => {
   const { user_id } = req.body;
   if (!user_id) return res.status(400).json({ error: 'user_id is required' });
 
@@ -8346,7 +9322,7 @@ Boundaries:
 - Never invent or state specific phone numbers, hotline numbers, or emergency contact details under any circumstance — you do not actually know them; the app shows verified local crisis resources separately.
 - If someone expresses thoughts of self-harm, suicide, abuse, or being in danger, treat it seriously and calmly: acknowledge the pain directly, do not minimize it, do not just suggest a breathing exercise, and clearly encourage connecting with a licensed psychologist through the app's in-app option right now (without listing phone numbers yourself).
 - Match the language the person used (Bisaya, Filipino, or English) as best you can.
-- This reply is shown as plain chat text, not rendered markdown: never use **asterisks**, #headers, or other markdown syntax. If you give a short list of steps or options, put each one on its own line starting with a plain number like "1." followed by a space, never run them together in one paragraph.`;
+- This reply is shown as plain chat text, not rendered markdown: never use **asterisks**, #headers, tables or other markdown syntax (the only exception is in-app page links in the [Label](/path) form described below). If you give a short list of steps or options, put each one on its own line starting with a plain number like "1." or "- " followed by a space, never run them together in one paragraph.`;
 
 const COMPANION_PREFERENCE_INSTRUCTIONS = {
   listen: 'Right now the person has specifically asked to just be listened to. Do not give advice, suggestions, exercises, or next steps unless they explicitly ask for one in this message -- just acknowledge and reflect what they\'re feeling, and it\'s okay to ask a gentle question instead.',
@@ -8355,11 +9331,57 @@ const COMPANION_PREFERENCE_INSTRUCTIONS = {
   calm: 'Right now the person has specifically asked for help calming down in this moment. It is appropriate here to guide them through a simple grounding or breathing technique, since this is exactly what they asked for.',
 };
 
+// Messages that may need the resident's records or app navigation (English,
+// Filipino and Bisaya). Anything else is plain emotional conversation.
+const ASSISTANT_TOPIC_RE = /appoint|sched|session|book|psycholog|doctor|\bdr\b|mood|emotion|summar|assess|result|journal|notif|message|inquir|repl(y|ied)|credit|group|resource|article|where|how (do|can) i|find|page|history|record|week|month|today|tomorrow|yesterday|check|karon|ugma|gahapon|semana|bulan|ngayon|bukas|kahapon|linggo|buwan|\basa\b|unsaon|saan|paano|naa ba|naa koy|may .*\bba\b|pila|ilan|i-check|tan-aw|tingn/i;
+
+// The AI service limits tokens per minute for each model separately. Try the
+// main model; if it is at its limit, use the larger sibling model; if both
+// are, wait the few seconds the service asks for (up to 15s) and try once more.
+const COMPANION_MODELS = ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'];
+async function callCompanionModel(body) {
+  const call = async (model) => {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(25000),
+      body: JSON.stringify({ ...body, model }),
+    });
+    return { res, data: await res.json().catch(() => ({})) };
+  };
+  let waitHint = 0;
+  for (const model of COMPANION_MODELS) {
+    const out = await call(model);
+    if (out.res.status !== 429) return out;
+    const hinted = Number(out.res.headers.get('retry-after')) || Number(String(out.data?.error?.message || '').match(/try again in ([\d.]+)s/)?.[1]) || 6;
+    waitHint = waitHint ? Math.min(waitHint, hinted) : hinted;
+  }
+  if (waitHint > 15) return { res: { status: 429 }, data: {} };
+  await new Promise((r) => setTimeout(r, Math.ceil(waitHint * 1000) + 300));
+  for (const model of COMPANION_MODELS) {
+    const out = await call(model);
+    if (out.res.status !== 429) return out;
+  }
+  return { res: { status: 429 }, data: {} };
+}
+
 app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   const { message, history, conversation_id, preference } = req.body;
   const userId = req.user.user_id;
 
   if (!message) return res.status(400).json({ error: 'message is required' });
+
+  // Messages are sent to an AI service, so the user must have turned on the
+  // AI Crisis Companion permission (asked the first time they open it).
+  // Crisis hotlines and /crisis-match work without it.
+  if (CONSENT_ROLES.has(req.user.role)) {
+    const { data: consentRow } = await supabase.from('User_Consent').select('*').eq('user_id', userId).maybeSingle();
+    const optional = optionalConsentsOf(consentRow);
+    if (optional && !optional.ai_companion) {
+      res.locals.consentBlocked = true;
+      return res.status(403).json({ error: 'Please allow the AI Crisis Companion to process your messages first.', code: 'AI_CONSENT_REQUIRED' });
+    }
+  }
 
   const isCrisis = await detectCrisisRisk(message);
 
@@ -8372,16 +9394,24 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   // so it's passed through as-is rather than appending `message` a second time. A wider
   // window than before (10 turns, not 6) so the model can actually see its own earlier
   // replies and avoid repeating a suggestion it already made this conversation.
-  const recentHistory = (history || []).slice(-10).map((h) => ({
-    role: h.role === 'user' ? 'user' : 'assistant',
-    content: h.content,
-  }));
+  const recentHistory = (Array.isArray(history) ? history : []).slice(-12)
+    .filter((h) => h && typeof h.content === 'string')
+    .map((h) => ({
+      role: h.role === 'user' ? 'user' : 'assistant',
+      content: h.content.slice(0, 4000),
+    }));
 
   // All framing lives in system-role messages up front, before any conversation turns --
   // the base prompt, then the person's chosen conversation mode (if any), then an extra
   // reinforcement on crisis turns (models weight instructions near generation time more
   // heavily, so this is on top of the crisis clause already in the base prompt, not instead of it).
   const systemMessages = [{ role: 'system', content: COMPANION_SYSTEM_PROMPT }];
+  // Residents also get the personal-assistant abilities (their own records +
+  // app navigation). Other roles keep the plain companion.
+  const isResident = req.user.role === 'resident';
+  if (isResident) {
+    systemMessages.push({ role: 'system', content: assistantInstructions(String(req.user.name || '').split(' ')[0]) });
+  }
   if (preference && COMPANION_PREFERENCE_INSTRUCTIONS[preference]) {
     systemMessages.push({ role: 'system', content: COMPANION_PREFERENCE_INSTRUCTIONS[preference] });
   }
@@ -8397,29 +9427,66 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   // same Groq account as Voice Journal) or network-level -- so the
   // companion always replies with something relevant instead of erroring out
   // or repeating one static line forever.
-  let reply;
+  // Tool loop: the model may ask for up to a few record lookups (see
+  // companionAssistant.js). The server runs each lookup for THIS resident only,
+  // hands back the result, and the model then writes its reply from real data.
+  let reply = null;
+  const usedTools = [];
+  const llmMessages = [...systemMessages, ...recentHistory];
+  // Reply in the language of the latest message (models drift otherwise).
+  const langNote = languageInstruction(message);
+  // The record-lookup tools are only offered when this message (or the one
+  // before it, for follow-ups like "what about tomorrow?") looks like a
+  // question about their OpenUp. Each AI call is limited per minute, so plain
+  // emotional conversation stays small and fast.
+  const userTurns = recentHistory.filter((h) => h.role === 'user').map((h) => h.content);
+  const offerTools = isResident && [message, userTurns[userTurns.length - 2] || '']
+    .some((t) => ASSISTANT_TOPIC_RE.test(t));
   try {
-    const llmRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'openai/gpt-oss-20b',
-        messages: [...systemMessages, ...recentHistory],
+    for (let round = 0; round < 3; round += 1) {
+      // Tools only on the first call: the follow-up call just writes the reply
+      // from the looked-up records (and costs fewer tokens).
+      const withTools = offerTools && round < 2;
+      const { res: llmRes, data } = await callCompanionModel({
+        // The language note goes last so it is the freshest instruction, even after record lookups.
+        messages: langNote ? [...llmMessages, { role: 'system', content: langNote }] : llmMessages,
+        ...(withTools ? { tools: COMPANION_TOOLS, tool_choice: 'auto' } : {}),
         // gpt-oss's internal "reasoning" chain runs noticeably longer on sensitive/crisis
-        // content before producing a final answer — too small a budget truncates the reply
+        // content before producing a final answer -- too small a budget truncates the reply
         // before any content is ever emitted (same issue as the Voice Journal reflection).
-        max_tokens: 900,
-      }),
-    });
-    const data = await llmRes.json();
-    reply = data?.choices?.[0]?.message?.content?.trim();
-  } catch {
+        max_tokens: 1500,
+        reasoning_effort: 'low',
+      });
+      const msg = data?.choices?.[0]?.message;
+      if (!msg) {
+        console.error('[companion] AI service returned no message:', llmRes?.status, data?.error?.message || JSON.stringify(data).slice(0, 300));
+        break;
+      }
+      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length && offerTools) {
+        llmMessages.push({ role: 'assistant', content: msg.content || '', tool_calls: msg.tool_calls });
+        for (const call of msg.tool_calls.slice(0, 4)) {
+          const name = call.function?.name;
+          usedTools.push(name);
+          const result = await companionTools.runTool(name, call.function?.arguments, req.user);
+          llmMessages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+        }
+        continue;
+      }
+      reply = msg.content?.trim() || null;
+      break;
+    }
+  } catch (err) {
+    console.error('[companion] AI service error:', err.message);
     reply = null;
   }
+  if (reply) reply = sanitizeLinks(reply);
 
+  // No AI reply. Never answer a records question with a made-up or generic
+  // reply: say it couldn't be checked and where to look instead.
+  const looksLikeRecordsQuestion = /appointment|schedule|sched|session|book|mood|emotion|assessment|result|journal|notification|message|inquir|credit|psycholog|where|unsaon|asa|saan|paano|naa ba|may .*ba/i.test(message);
+  if (!reply && !isCrisis && isResident && (usedTools.length || offerTools || looksLikeRecordsQuestion)) {
+    reply = "Sorry, I couldn't check that right now because the assistant service isn't responding. You can see your records directly in [My Appointments](/appointments), the [Mood Tracker](/mood-tracker), or [Notifications](/notifications). Please try asking me again in a moment.";
+  }
   const finalReply = reply || generateTemplatedCompanionReply(message, isCrisis);
 
   // Persist this turn so the conversation survives closing the tab and shows up
@@ -8460,6 +9527,7 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
     reply: finalReply,
     crisis_detected: isCrisis,
     conversation_id: conversationId,
+    checked: [...new Set(usedTools.filter(Boolean))],
   });
 });
 
@@ -8514,7 +9582,7 @@ app.delete('/crisis-companion/conversations/:id', requireAuth, async (req, res) 
 // POST /crisis-companion/rate — a resident's own rating of an AI Crisis
 // Companion conversation (1-5). Feeds the AI Effectiveness Tracker's View
 // User Ratings -- the one signal nothing else in this app could stand in for.
-app.post('/crisis-companion/rate', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
+app.post('/crisis-companion/rate', requireAuth, requireRole('resident'), ownRecordsOnly('body'), async (req, res) => {
   const { user_id, rating } = req.body;
   const numericRating = Number(rating);
   if (!user_id || !Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5) {
@@ -8529,7 +9597,7 @@ app.post('/crisis-companion/rate', requireConsentFor((req) => req.body?.user_id)
   res.status(201).json(data[0]);
 });
 
-app.post('/mood-entries', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
+app.post('/mood-entries', requireAuth, requireRole('resident'), ownRecordsOnly('body'), async (req, res) => {
   const { user_id, mood_level, mood_label } = req.body;
   if (!user_id || !mood_level) {
     return res.status(400).json({ error: 'user_id and mood_level are required' });
@@ -8580,7 +9648,7 @@ app.post('/mood-entries', requireConsentFor((req) => req.body?.user_id), async (
 // PATCH /mood-entries/today — saves the optional "what's contributing to
 // this?" tags against the mood the resident already logged today. Separate
 // from POST so picking tags afterward never re-touches mood_level/mood_label.
-app.patch('/mood-entries/today', requireConsentFor((req) => req.body?.user_id), async (req, res) => {
+app.patch('/mood-entries/today', requireAuth, requireRole('resident'), ownRecordsOnly('body'), async (req, res) => {
   const { user_id, tags } = req.body;
   if (!user_id) return res.status(400).json({ error: 'user_id is required' });
 
@@ -8597,7 +9665,7 @@ app.patch('/mood-entries/today', requireConsentFor((req) => req.body?.user_id), 
   res.json(data[0]);
 });
 
-app.get('/mood-entries/user/:userId', requireConsentFor((req) => req.params.userId), async (req, res) => {
+app.get('/mood-entries/user/:userId', requireAuth, requireRole('resident'), ownRecordsOnly('params'), async (req, res) => {
   const { userId } = req.params;
   const { data, error } = await supabase
     .from('Mood_Entry')
@@ -8623,10 +9691,23 @@ function bandForScore(score) {
   return 'low';
 }
 
+// GET /assessment/me — the signed-in resident's own past results, newest
+// first, for "Your previous check-ins" on the Assessment page.
+app.get('/assessment/me', requireAuth, requireRole('resident'), async (req, res) => {
+  const { data, error } = await supabase
+    .from('Assessment_Result')
+    .select('result_id, created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag')
+    .eq('user_id', req.user.user_id)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (error) return res.status(500).json({ error: 'Could not load your previous results.' });
+  res.json(data);
+});
+
 // POST /assessment — score the 4-point Mood/Anxiety/Stress sections, plus the
 // D1 safety-check item, which is scored separately and never averaged into
 // the wellness bands.
-app.post('/assessment', async (req, res) => {
+app.post('/assessment', requireAuth, requireRole('resident'), ownRecordsOnly('body'), async (req, res) => {
   const { user_id, answers } = req.body;
 
   if (!user_id || !answers) {
@@ -8676,22 +9757,9 @@ app.post('/assessment', async (req, res) => {
   // check-in raises a real safety concern -- real names, same as the rest of
   // the LGU's resident-facing views (Manage Residents, etc.), since this IS
   // the local government responsible for this specific named resident.
-  if (safetyFlag) {
-    (async () => {
-      const { data: resident } = await supabase.from('User').select('name, barangay_id').eq('user_id', user_id).single();
-      const lguUserId = resident ? await getLguUserIdForBarangay(resident.barangay_id) : null;
-      if (lguUserId) {
-        await supabase.from('Notification').insert([{
-          user_id: lguUserId,
-          type: 'system',
-          title: 'Safety concern flagged',
-          body: `${resident.name}'s latest check-in flagged a possible safety concern.`,
-          link: '/lgu/residents',
-          read: false,
-        }]);
-      }
-    })();
-  }
+  // A safety flag becomes a barangay risk alert and case right away; the
+  // barangay is notified with a link to the case (see server/riskCases.js).
+  if (safetyFlag) risk.raiseForResident(user_id);
 
   res.status(201).json({
     ...data[0],
@@ -8778,7 +9846,7 @@ const FACTOR_FOLLOWUPS = {
   Loneliness: 'Worth noticing — want to check in on your support system?',
 };
 
-app.get('/insights/user/:userId', requireConsentFor((req) => req.params.userId), async (req, res) => {
+app.get('/insights/user/:userId', requireAuth, requireRole('resident'), ownRecordsOnly('params'), async (req, res) => {
   const { userId } = req.params;
   const cards = [];
 

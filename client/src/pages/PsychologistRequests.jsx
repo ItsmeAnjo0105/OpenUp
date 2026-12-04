@@ -3,6 +3,7 @@ import { IconCalendarEvent, IconChevronRight, IconLeaf, IconEye } from '@tabler/
 import PsychologistLayout from '../components/PsychologistLayout';
 import PsychologistTopBar from '../components/PsychologistTopBar';
 import AppointmentDetailModal from '../components/calendar/AppointmentDetailModal';
+import BarangayReferrals from '../components/BarangayReferrals';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 
@@ -54,6 +55,8 @@ function PsychologistRequests() {
       </div>
 
       {error && <p className="text-sm text-red-600 mb-3 mt-4">{error}</p>}
+
+      <div className="mt-6"><BarangayReferrals /></div>
 
       {requests.length === 0 ? (
         <p className="text-sm text-brand-ink/50 mt-6">No pending requests.</p>

@@ -1,23 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { IconBell, IconChevronDown, IconLogout, IconUserCircle } from '@tabler/icons-react';
-import { API_URL, authHeader, getStoredUser } from '../config';
+import { IconChevronDown, IconLogout, IconUserCircle } from '@tabler/icons-react';
+import NotificationBell from './NotificationBell';
+import { getStoredUser } from '../config';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 
 // Mirrors PsychologistTopBar's bell + account dropdown.
 function LguTopBar() {
-  const [unreadCount, setUnreadCount] = useState(0);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const user = getStoredUser();
   const navigate = useNavigate();
-
-  useEffect(() => {
-    fetch(`${API_URL}/notifications`, { headers: authHeader() })
-      .then((res) => res.json())
-      .then((data) => { if (Array.isArray(data)) setUnreadCount(data.filter((n) => !n.read).length); })
-      .catch(() => {});
-  }, []);
 
   const handleLogout = () => {
     localStorage.removeItem('openup_token');
@@ -27,17 +20,7 @@ function LguTopBar() {
 
   return (
     <div className="flex items-center gap-3 shrink-0">
-      <Link
-        to="/notifications"
-        onMouseEnter={playHover}
-        onClick={playClick}
-        className="interactive relative w-9 h-9 rounded-full bg-brand-surface shadow-sm flex items-center justify-center text-brand-ink/60 hover:text-brand-ink"
-      >
-        <IconBell size={17} />
-        {unreadCount > 0 && (
-          <span className="absolute top-1 right-1.5 w-2 h-2 rounded-full bg-red-500" />
-        )}
-      </Link>
+      <NotificationBell />
 
       <div className="relative">
         <button

@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API_URL, authHeader, getStoredUser } from '../config';
 import LguSidebar from './LguSidebar';
+import { useAppShell } from '../utils/useAppShell';
 
 // Mirrors PsychologistLayout: owns the auth/role guard once here instead of
 // every LGU page repeating the same "am I actually logged in as this
 // barangay" check.
 function LguLayout({ children }) {
+  useAppShell(); // only <main> scrolls, never the page behind it
   const [checking, setChecking] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const navigate = useNavigate();
@@ -33,7 +35,7 @@ function LguLayout({ children }) {
   if (checking) return null;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-brand-bg print:h-auto print:overflow-visible print:block">
+    <div className="flex h-dvh overflow-hidden bg-brand-bg print:h-auto print:overflow-visible print:block">
       <div className="print:hidden">
         <LguSidebar user={user} sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
       </div>

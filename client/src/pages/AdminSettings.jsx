@@ -5,6 +5,7 @@ import AdminTopBar from '../components/AdminTopBar';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
+import { exportReport } from '../utils/reportExport';
 
 function downloadSnapshotJson(snapshot) {
   const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
@@ -138,7 +139,7 @@ function AdminSettings() {
           backups for this project automatically.
         </p>
         <button
-          onClick={() => { playClick(); exportSnapshot(); }}
+          onClick={() => { playClick(); exportReport({ report: 'admin-platform-snapshot', label: 'platform snapshot (JSON)', run: exportSnapshot }); }}
           onMouseEnter={playHover}
           className="interactive flex items-center gap-1.5 text-sm font-medium px-4 py-2 rounded-full text-white"
           style={{ backgroundColor: '#2b4d3f' }}

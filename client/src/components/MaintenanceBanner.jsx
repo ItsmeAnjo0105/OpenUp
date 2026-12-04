@@ -19,7 +19,7 @@ function MaintenanceBanner() {
   if (!status?.maintenance_mode) return null;
 
   return (
-    <div className="bg-amber-500 text-white text-xs font-medium px-4 py-2 flex items-center justify-center gap-2 text-center">
+    <div role="status" className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] max-w-[calc(100vw-2rem)] bg-amber-500 text-white text-xs font-medium px-4 py-2 rounded-full shadow-lg flex items-center justify-center gap-2 text-center">
       <IconTool size={14} /> {status.platform_name} is undergoing maintenance. Some features may be unavailable.
     </div>
   );

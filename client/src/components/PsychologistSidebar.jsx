@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { API_URL, authHeader } from '../config';
+import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 
@@ -20,17 +21,10 @@ function PsychologistSidebar({ user, sidebarOpen, setSidebarOpen }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
-  const [unreadCount, setUnreadCount] = useState(0);
+  const unreadCount = useUnreadCount();
   const [inquiryUnread, setInquiryUnread] = useState(0);
 
   useEffect(() => {
-    fetch(`${API_URL}/notifications`, { headers: authHeader() })
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) setUnreadCount(data.filter((n) => !n.read).length);
-      })
-      .catch(() => {});
-
     // Unread resident messages across all Resident Inquiries conversations.
     const loadInquiryUnread = () => fetch(`${API_URL}/psychologists/me/inquiries/unread-count`, { headers: authHeader() })
       .then((res) => (res.ok ? res.json() : null))

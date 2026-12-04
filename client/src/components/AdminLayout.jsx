@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API_URL, authHeader, getStoredUser } from '../config';
 import AdminSidebar from './AdminSidebar';
+import { useAppShell } from '../utils/useAppShell';
 
 // Mirrors LguLayout/PsychologistLayout: owns the auth/role guard once here
 // instead of every Admin page repeating the same check.
 function AdminLayout({ children }) {
+  useAppShell(); // only <main> scrolls, never the page behind it
   const [checking, setChecking] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const navigate = useNavigate();
@@ -32,7 +34,7 @@ function AdminLayout({ children }) {
   if (checking) return null;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-brand-bg print:h-auto print:overflow-visible print:block">
+    <div className="flex h-dvh overflow-hidden bg-brand-bg print:h-auto print:overflow-visible print:block">
       <div className="print:hidden">
         <AdminSidebar user={user} sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
       </div>

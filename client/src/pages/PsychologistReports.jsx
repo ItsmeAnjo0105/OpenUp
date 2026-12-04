@@ -5,6 +5,7 @@ import PsychologistLayout from '../components/PsychologistLayout';
 import PsychologistTopBar from '../components/PsychologistTopBar';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import { exportReport } from '../utils/reportExport';
 
 const STATUS_STYLE = {
   pending: 'bg-yellow-100 text-yellow-700',
@@ -121,7 +122,7 @@ function PsychologistReports() {
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-display text-base font-semibold">Session report</h2>
               <button
-                onClick={() => { playClick(); downloadCsv(report.sessions); }}
+                onClick={() => { playClick(); exportReport({ report: 'psychologist-session-csv', label: 'session report (CSV)', personal: true, run: () => downloadCsv(report.sessions) }); }}
                 onMouseEnter={playHover}
                 disabled={report.sessions.length === 0}
                 className="interactive flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-full text-white disabled:opacity-40"

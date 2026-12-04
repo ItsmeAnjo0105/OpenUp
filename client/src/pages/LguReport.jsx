@@ -4,6 +4,7 @@ import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import { exportReport } from '../utils/reportExport';
 
 function currentMonthValue() {
   const d = new Date();
@@ -131,7 +132,7 @@ function LguReport() {
                 <h2 className="font-display text-base font-semibold mb-3">Export options</h2>
                 <div className="space-y-2">
                   <button
-                    onClick={() => { playClick(); window.print(); }}
+                    onClick={() => { playClick(); exportReport({ report: 'lgu-report-pdf', label: 'barangay report (PDF)', run: () => setTimeout(() => window.print(), 300) }); }}
                     onMouseEnter={playHover}
                     className="interactive w-full flex items-center justify-center gap-2 text-sm font-medium py-2.5 rounded-full text-white"
                     style={{ backgroundColor: '#2b4d3f' }}
@@ -139,7 +140,7 @@ function LguReport() {
                     <IconPrinter size={16} /> Export as PDF
                   </button>
                   <button
-                    onClick={() => { playClick(); downloadReportCsv(data); }}
+                    onClick={() => { playClick(); exportReport({ report: 'lgu-report-csv', label: 'barangay report (CSV)', run: () => downloadReportCsv(data) }); }}
                     onMouseEnter={playHover}
                     className="interactive w-full flex items-center justify-center gap-2 text-sm font-medium py-2.5 rounded-full border border-brand-ink/20"
                   >

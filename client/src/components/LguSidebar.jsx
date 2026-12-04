@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { API_URL, authHeader } from '../config';
+import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 
@@ -25,16 +25,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
-  const [unreadCount, setUnreadCount] = useState(0);
-
-  useEffect(() => {
-    fetch(`${API_URL}/notifications`, { headers: authHeader() })
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) setUnreadCount(data.filter((n) => !n.read).length);
-      })
-      .catch(() => {});
-  }, []);
+  const unreadCount = useUnreadCount();
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {

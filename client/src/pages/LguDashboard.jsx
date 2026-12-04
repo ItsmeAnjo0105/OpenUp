@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer } from 'recharts';
 import {
   IconUsers, IconAlertTriangle, IconCreditCard, IconChartBar,
   IconUserCog, IconFileDownload, IconHeartHandshake, IconWorld, IconChevronRight,
@@ -8,6 +7,7 @@ import {
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
 import IssueCreditsModal from '../components/IssueCreditsModal';
+import EngagementChart from '../components/EngagementChart';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 
@@ -76,16 +76,8 @@ function LguDashboard() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
-            <div className="lg:col-span-2 bg-brand-surface rounded-2xl shadow-sm p-6">
-              <h2 className="font-display text-base font-semibold">Barangay {data.barangay.name} engagement</h2>
-              <p className="text-xs text-brand-ink/50 mb-4">Weekly active residents (logged a mood check-in)</p>
-              <ResponsiveContainer width="100%" height={180}>
-                <BarChart data={data.weekly_engagement}>
-                  <XAxis dataKey="label" axisLine={false} tickLine={false} fontSize={11} />
-                  <YAxis axisLine={false} tickLine={false} fontSize={11} width={24} allowDecimals={false} />
-                  <Bar dataKey="active_residents" fill="#2F5D50" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+            <div className="lg:col-span-2">
+              <EngagementChart barangayName={data.barangay.name} />
             </div>
 
             <div className="bg-brand-surface rounded-2xl shadow-sm p-6">

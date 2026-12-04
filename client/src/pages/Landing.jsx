@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import RegisterFlow from '../components/auth/RegisterFlow';
 import LoginForm from '../components/auth/LoginForm';
 import heroPsychologist from '../assets/hero-psychologist.png';
+import lguLogo from '../assets/lgu-logo.png';
 import { dashboardPathForRole } from '../config';
 
 // Small inline line-icon helper -- no icon library per the landing page spec.
@@ -576,6 +577,18 @@ function Landing() {
                   <div className="lp-pop bg-amber-50 rounded-xl shadow-xl p-3 rotate-2" style={{ '--pop-rotate': '0deg' }}>
                     <SvgIcon name="heart" className="w-3.5 h-3.5 text-rose-400 mb-1" />
                     <p className="text-[10px] font-semibold text-slate-600 leading-snug">Small steps make big changes.</p>
+                  </div>
+                </div>
+
+                {/* barangay partner card with the LGU logo -- the open centre of
+                    the stage, below the mood card and above the speech bubble */}
+                <div className="lp-float-b absolute left-[118px] top-[162px] w-48" style={{ transform: 'translateZ(60px)' }}>
+                  <div className="lp-pop bg-white rounded-2xl shadow-xl p-3 flex items-center gap-3" style={{ '--pop-rotate': '-2deg' }}>
+                    <img src={lguLogo} alt="" draggable="false" className="w-11 h-11 rounded-full shrink-0 shadow-sm" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-700 leading-tight">Barangay Partner</p>
+                      <p className="text-[10px] text-slate-500 leading-tight mt-0.5">Supported by your local government</p>
+                    </div>
                   </div>
                 </div>
 

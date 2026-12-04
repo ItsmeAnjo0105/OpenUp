@@ -3,12 +3,27 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import './index.css';
 import App from './App.jsx';
+import { API_URL } from './config';
 
+// Every request to OpenUp's own server carries the user's login, so the server
+// can check whose records are being read or changed (it refuses anything else).
 // When the server refuses a request because Privacy & Consent hasn't been given
 // (code CONSENT_REQUIRED), tell PrivacyConsentGate to show the consent screen.
 const nativeFetch = window.fetch.bind(window);
-window.fetch = async (...args) => {
-  const res = await nativeFetch(...args);
+window.fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : input?.url || '';
+  let opts = init;
+  if (url.startsWith(API_URL)) {
+    const token = localStorage.getItem('openup_token');
+    if (token) {
+      const headers = new Headers(init?.headers || (typeof input === 'string' ? undefined : input.headers));
+      if (!headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${token}`);
+        opts = { ...(init || {}), headers };
+      }
+    }
+  }
+  const res = await nativeFetch(input, opts);
   if (res.status === 403) {
     res.clone().json()
       .then((body) => { if (body?.code === 'CONSENT_REQUIRED') window.dispatchEvent(new Event('openup:consent-changed')); })

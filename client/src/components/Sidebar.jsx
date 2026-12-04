@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { API_URL, authHeader } from '../config';
+import { API_URL } from '../config';
+import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 
@@ -24,19 +25,12 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
   const location = useLocation();
   const navigate = useNavigate();
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
-  const [unreadCount, setUnreadCount] = useState(0);
+  const unreadCount = useUnreadCount();
   const [barangayName, setBarangayName] = useState('');
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
 
   useEffect(() => {
     if (!user) return;
-    fetch(`${API_URL}/notifications`, { headers: authHeader() })
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) setUnreadCount(data.filter((n) => !n.read).length);
-      })
-      .catch(() => {});
-
     fetch(`${API_URL}/barangays`)
       .then((res) => res.json())
       .then((data) => {

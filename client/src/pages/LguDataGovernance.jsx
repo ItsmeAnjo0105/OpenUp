@@ -5,6 +5,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildGovernance } from '../utils/lguReports';
 import { API_URL, authHeader } from '../config';
 
 // Read-only overview of how this barangay's residents' data is consented to,
@@ -61,7 +63,10 @@ function LguDataGovernance() {
           </h1>
           <p className="text-brand-ink/60 text-sm">How your residents' data is protected, and who can see it.</p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="Data Governance & Consent Report" auditKey="lgu-data-governance" periods={['month', 'quarter', 'year', 'custom']} personal build={buildGovernance} />
+          <LguTopBar />
+        </div>
       </div>
 
       {error && (

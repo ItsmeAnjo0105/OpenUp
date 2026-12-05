@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import MaintenanceBanner from './components/MaintenanceBanner';
 import PrivacyConsentGate from './components/PrivacyConsentGate';
 import ConfirmHost from './components/ConfirmHost';
@@ -34,7 +34,6 @@ import AdminLguAccounts from './pages/AdminLguAccounts';
 import AdminSubscriptions from './pages/AdminSubscriptions';
 import AdminResidents from './pages/AdminResidents';
 import AdminPsychologists from './pages/AdminPsychologists';
-import AdminVerification from './pages/AdminVerification';
 import AdminAppointments from './pages/AdminAppointments';
 import AdminCommunity from './pages/AdminCommunity';
 import AdminResources from './pages/AdminResources';
@@ -66,6 +65,14 @@ import ResourceReader from './pages/ResourceReader';
 import PsychologistResources from './pages/PsychologistResources';
 import Community from './pages/Community';
 import Notifications from './pages/Notifications';
+
+// Verification now lives under Psychologists; old links (and their ?status=)
+// still land in the right place.
+function VerificationRedirect() {
+  const { search } = useLocation();
+  const status = new URLSearchParams(search).get('status');
+  return <Navigate to={`/admin/psychologists?tab=verification${status ? `&status=${encodeURIComponent(status)}` : ''}`} replace />;
+}
 
 function App() {
   return (
@@ -109,7 +116,7 @@ function App() {
       <Route path="/admin/subscriptions" element={<AdminSubscriptions />} />
       <Route path="/admin/residents" element={<AdminResidents />} />
       <Route path="/admin/psychologists" element={<AdminPsychologists />} />
-      <Route path="/admin/verification" element={<AdminVerification />} />
+      <Route path="/admin/verification" element={<VerificationRedirect />} />
       <Route path="/admin/appointments" element={<AdminAppointments />} />
       <Route path="/admin/community" element={<AdminCommunity />} />
       <Route path="/admin/resources" element={<AdminResources />} />

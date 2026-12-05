@@ -35,7 +35,7 @@ function toCsv(rows) {
 // Shared by AdminResidents.jsx and AdminPsychologists.jsx -- the same roster
 // list, pre-filtered to one role per page instead of a dropdown picking
 // between both.
-function AdminUserList({ title, subtitle, icon, fixedRole }) {
+function AdminUserList({ title, subtitle, icon, fixedRole, tabs = null }) {
   const [users, setUsers] = useState([]);
   const [barangays, setBarangays] = useState([]);
   const [error, setError] = useState('');
@@ -199,6 +199,7 @@ function AdminUserList({ title, subtitle, icon, fixedRole }) {
         </div>
         <AdminTopBar search={search} onSearchChange={setSearch} searchPlaceholder="Search name or email..." />
       </div>
+      {tabs}
 
       {error && <p className="text-sm text-red-600 mb-4 mt-4">{error}</p>}
 

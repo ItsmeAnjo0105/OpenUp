@@ -4,6 +4,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildSubscription } from '../utils/lguReports';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PlanRequestModal from '../components/subscription/PlanRequestModal';
 import RequestDetailModal from '../components/subscription/RequestDetailModal';
@@ -131,7 +133,10 @@ function LguSubscription() {
             automatically when your current plan ends -- nothing renews or charges automatically.
           </p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="Subscription Report" auditKey="lgu-subscription" periods={['month', 'year', 'custom']} build={buildSubscription} />
+          <LguTopBar />
+        </div>
       </div>
 
       {toast && (

@@ -6,6 +6,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildWellness } from '../utils/lguReports';
 import { API_URL, authHeader } from '../config';
 
 // Reading guide for the index. Status colors always ship with an icon + label.
@@ -88,7 +90,10 @@ function LguWellnessIndex() {
             How residents{data?.barangay?.name ? ` of ${data.barangay.name}` : ''} are feeling, based on their mood check-ins.
           </p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="Community Wellness Report" auditKey="lgu-community-wellness" periods={['week', 'month', 'quarter', 'year']} build={buildWellness} />
+          <LguTopBar />
+        </div>
       </div>
 
       {error && <p className="text-sm text-red-600 mb-4 mt-4">{error}</p>}

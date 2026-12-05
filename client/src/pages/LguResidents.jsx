@@ -6,6 +6,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildResidents } from '../utils/lguReports';
 import DataTable from '../components/DataTable';
 import StatCard from '../components/StatCard';
 import { API_URL, authHeader } from '../config';
@@ -178,7 +180,10 @@ function LguResidents() {
           <h1 className="font-display text-2xl font-semibold flex items-center gap-2"><IconUserCog size={22} className="text-brand-primary" /> Manage Barangay Residents</h1>
           <p className="text-brand-ink/60 text-sm">Residents registered in your barangay, their latest check-in, and any open risk case.</p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="Registered Residents Report" auditKey="lgu-residents" periods={['custom', 'all']} personal build={buildResidents} />
+          <LguTopBar />
+        </div>
       </div>
 
       {error && <p className="text-sm text-red-600 mb-4 mt-4">{error}</p>}

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { IconRobot, IconActivity, IconArrowRight, IconStar } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildAi } from '../utils/lguReports';
 import { API_URL, authHeader } from '../config';
 
 function LguAiEffectiveness() {
@@ -28,7 +30,10 @@ function LguAiEffectiveness() {
             Real activity from residents of your barangay -- not a validated accuracy score.
           </p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="AI Effectiveness Report" auditKey="lgu-ai-effectiveness" periods={['week', 'month', 'quarter', 'year']} build={buildAi} />
+          <LguTopBar />
+        </div>
       </div>
 
       {error && <p className="text-sm text-red-600 mb-4 mt-4">{error}</p>}

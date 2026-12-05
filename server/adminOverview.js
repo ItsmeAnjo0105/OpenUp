@@ -121,8 +121,8 @@ function createAdminOverview({ supabase, app, requireAuth, requireRole, jwt, io,
     // Needs Your Attention: only items with something to do (count > 0) are shown by the client.
     const attention = [
       { key: 'escalations', label: 'Open emergency escalations', count: escOpen.length, severity: 'critical', link: '#escalations' },
-      { key: 'verifications', label: 'Psychologists awaiting verification', count: overview.verification.pending, severity: 'high', link: '/admin/verification?status=pending' },
-      { key: 'credentials', label: 'Credential updates to review', count: overview.verification.credential_updates, severity: 'medium', link: '/admin/verification?status=approved' },
+      { key: 'verifications', label: 'Psychologists awaiting verification', count: overview.verification.pending, severity: 'high', link: '/admin/psychologists?tab=verification&status=pending' },
+      { key: 'credentials', label: 'Credential updates to review', count: overview.verification.credential_updates, severity: 'medium', link: '/admin/psychologists?tab=verification&status=approved' },
       { key: 'sub_requests', label: 'Subscription requests to review', count: overview.subscriptions.requests_pending, severity: 'high', link: '/admin/subscriptions?requests=pending' },
       { key: 'sub_payments', label: 'Subscription payments to verify', count: overview.subscriptions.payments_to_verify, severity: 'high', link: '/admin/subscriptions?requests=all' },
       { key: 'expiring', label: 'Subscriptions expiring within 14 days', count: count(subActive, (s) => s.expires_at && new Date(s.expires_at).getTime() <= in14), severity: 'medium', link: '/admin/subscriptions' },
@@ -140,8 +140,8 @@ function createAdminOverview({ supabase, app, requireAuth, requireRole, jwt, io,
       if (u.role === 'lgu') activity.push({ at: u.created_at, type: 'registration', role: 'lgu', description: `LGU account created for ${bName.get(u.barangay_id) || 'a barangay'}`, status: active(u) ? 'active' : String(u.status).toLowerCase(), link: '/admin/lgu-accounts' });
     }
     for (const p of P) {
-      if (p.verification_submitted_at >= since30) activity.push({ at: p.verification_submitted_at, type: 'verification', role: 'psychologist', description: `${p.User?.name || 'A psychologist'} submitted credentials`, status: p.verification_status, link: '/admin/verification?status=pending' });
-      if (p.verification_decided_at >= since30 && ['approved', 'denied', 'info_requested'].includes(p.verification_status)) activity.push({ at: p.verification_decided_at, type: 'verification', role: 'admin', description: `${p.User?.name || 'Psychologist'} ${p.verification_status === 'approved' ? 'was verified' : p.verification_status === 'denied' ? 'was denied' : 'was asked for more information'}`, status: p.verification_status, link: `/admin/verification?status=${p.verification_status}` });
+      if (p.verification_submitted_at >= since30) activity.push({ at: p.verification_submitted_at, type: 'verification', role: 'psychologist', description: `${p.User?.name || 'A psychologist'} submitted credentials`, status: p.verification_status, link: '/admin/psychologists?tab=verification&status=pending' });
+      if (p.verification_decided_at >= since30 && ['approved', 'denied', 'info_requested'].includes(p.verification_status)) activity.push({ at: p.verification_decided_at, type: 'verification', role: 'admin', description: `${p.User?.name || 'Psychologist'} ${p.verification_status === 'approved' ? 'was verified' : p.verification_status === 'denied' ? 'was denied' : 'was asked for more information'}`, status: p.verification_status, link: `/admin/psychologists?tab=verification&status=${p.verification_status}` });
     }
     for (const r of R) {
       const where = bName.get(r.barangay_id) || 'A barangay';

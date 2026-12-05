@@ -7,6 +7,8 @@ import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
 import { API_URL, authHeader } from '../config';
 import { avatarColorFor } from '../utils/avatar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildAllocation } from '../utils/lguReports';
 
 // How this barangay's Care Credits are spread across its residents, from the
 // real Care_Credit records. Counts are credits; ₱ is their value.
@@ -128,7 +130,11 @@ function LguResourceAllocation() {
           <section className="bg-brand-surface rounded-2xl shadow-sm p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <h2 className="font-display text-base font-semibold">By resident</h2>
-              <Link to="/lgu/care-credits" className="inline-flex items-center gap-1 text-sm font-medium text-brand-primary hover:underline">Issue Care Credits <IconChevronRight size={15} /></Link>
+              <div className="flex flex-wrap items-center gap-3">
+                <Link to="/lgu/care-credits" className="inline-flex items-center gap-1 text-sm font-medium text-brand-primary hover:underline">Issue Care Credits <IconChevronRight size={15} /></Link>
+                <ExportReportButton reportName="Resource Allocation Report" auditKey="lgu-resource-allocation" periods={['month', 'quarter', 'year']} personal
+                  disabled={data.residents.length === 0} build={(range) => buildAllocation(range, data.barangay)} />
+              </div>
             </div>
 
             {data.residents.length === 0 ? (

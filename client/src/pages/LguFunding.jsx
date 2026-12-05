@@ -8,6 +8,8 @@ import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
 import { API_URL, authHeader } from '../config';
 import { SUBSCRIPTION_STATUS_META, fmtDate } from '../utils/subscriptionStatus';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildFunding } from '../utils/lguReports';
 
 // Read-only view of this barangay's money and Care Credits. Funding is managed by
 // the OpenUp Super Admin; nothing here can change the budget.
@@ -227,6 +229,7 @@ function LguFunding() {
           <section className="bg-brand-surface rounded-2xl shadow-sm p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-display text-base font-semibold">{showAll ? 'All transactions' : 'Recent transactions'}</h2>
+              {!showAll && <ExportReportButton reportName="Funding & Budget Report" auditKey="lgu-funding" periods={['month', 'quarter', 'year', 'custom']} disabled={data.transactions.length === 0} build={buildFunding} />}
               {showAll && (
                 <div className="flex gap-1" role="group" aria-label="Transaction type">
                   {TYPE_FILTERS.map(([k, l]) => (

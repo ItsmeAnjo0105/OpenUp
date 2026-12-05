@@ -7,6 +7,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildMonitoring } from '../utils/lguReports';
 import { API_URL, authHeader, getStoredUser } from '../config';
 import { playHover, playClick } from '../utils/sound';
 
@@ -279,7 +281,10 @@ function LguHeatmap() {
             City-wide barangay wellness levels, and detailed monitoring for your barangay.
           </p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="Mental Health Monitoring Report" auditKey="lgu-monitoring" periods={['week', 'month', 'quarter', 'year']} build={buildMonitoring} />
+          <LguTopBar />
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2 mt-6 mb-5">

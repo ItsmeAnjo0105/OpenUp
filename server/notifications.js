@@ -41,7 +41,7 @@ function classify(row) {
     else if (/suspicious|security|password changed|sign-in/i.test(text)) topic = 'security';
     else if (/privacy/i.test(text) || link.startsWith('/privacy') || link.includes('tab=requests')) topic = link.startsWith('/admin') ? 'requests' : 'privacy';
     else if (/referral/i.test(title)) topic = 'referrals';
-    else if (/credential|verif|documents|license|additional information required/i.test(title) || link.includes('/admin/verification') || link === '/psychologist/profile') topic = link.startsWith('/admin') ? 'requests' : 'verification';
+    else if (/credential|verif|documents|license|additional information required/i.test(title) || (link.includes('/admin/verification') || link.includes('tab=verification')) || link === '/psychologist/profile') topic = link.startsWith('/admin') ? 'requests' : 'verification';
     else if (/subscription|renewal|plan/i.test(title) || link.includes('subscription')) topic = 'subscription';
     else if (/payment|paid|receipt|refund/i.test(text)) topic = 'payments';
     else if (/care credit/i.test(text)) topic = 'credits';

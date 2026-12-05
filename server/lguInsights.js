@@ -38,10 +38,11 @@ function createLguInsights({ supabase, app, requireAuth, requireRole, getOwnBara
     try {
       const barangayId = await getOwnBarangayId(req.user.user_id);
       if (!barangayId) return res.status(404).json({ error: 'Account not found' });
-      const [residents, creditsRes, budgetRes] = await Promise.all([
+      const [residents, creditsRes, budgetRes, brgyRes] = await Promise.all([
         residentsOf(barangayId),
         supabase.from('Care_Credit').select('credit_id, resident_id, amount, status, created_at, User(name)').eq('barangay_id', barangayId),
         supabase.from('Budget').select('total_funded, total_spent').eq('barangay_id', barangayId).maybeSingle(),
+        supabase.from('Barangay').select('name').eq('barangay_id', barangayId).maybeSingle(),
       ]);
       if (creditsRes.error) throw creditsRes.error;
       const credits = creditsRes.data || [];
@@ -59,6 +60,7 @@ function createLguInsights({ supabase, app, requireAuth, requireRole, getOwnBara
       const funded = Number(budgetRes.data?.total_funded || 0);
       const spent = Number(budgetRes.data?.total_spent || 0);
       res.json({
+        barangay: brgyRes.data?.name || null,
         totals: {
           allocated: sum((c) => Number(c.amount)),
           used_value: sum((c) => (c.status === 'used' ? Number(c.amount) : 0)),

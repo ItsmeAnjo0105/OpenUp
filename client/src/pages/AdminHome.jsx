@@ -423,7 +423,7 @@ function AdminHome() {
 
       <nav aria-label="Quick actions" className="flex flex-wrap gap-2 mt-5">
         {[
-          ['Review pending verifications', '/admin/verification?status=pending', IconUserCheck],
+          ['Review pending verifications', '/admin/psychologists?tab=verification&status=pending', IconUserCheck],
           ['Manage LGU accounts', '/admin/lgu-accounts', IconBuildingBank],
           ['Manage subscriptions', '/admin/subscriptions', IconCreditCard],
           ['Review subscription & funding requests', '/admin/subscriptions?requests=pending', IconFileInvoice],
@@ -447,11 +447,11 @@ function AdminHome() {
               { label: 'Active accounts', value: o.users.active, to: '/admin/residents?status=active' },
               { label: 'Suspended accounts', value: o.users.suspended, to: '/admin/residents?status=suspended', alert: true },
             ]} />
-            <StatGroup icon={IconStethoscope} tint="bg-violet-100 text-violet-700" title="Verification" primary={o.verification.pending} primaryLabel="awaiting review" to="/admin/verification?status=pending" rows={[
-              { label: 'Approved psychologists', value: o.verification.approved, to: '/admin/verification?status=approved' },
-              { label: 'Info requested', value: o.verification.info_requested, to: '/admin/verification?status=info_requested' },
-              { label: 'Denied applications', value: o.verification.denied, to: '/admin/verification?status=denied' },
-              { label: 'Credential updates', value: o.verification.credential_updates, to: '/admin/verification?status=approved', alert: true },
+            <StatGroup icon={IconStethoscope} tint="bg-violet-100 text-violet-700" title="Verification" primary={o.verification.pending} primaryLabel="awaiting review" to="/admin/psychologists?tab=verification&status=pending" rows={[
+              { label: 'Approved psychologists', value: o.verification.approved, to: '/admin/psychologists?tab=verification&status=approved' },
+              { label: 'Info requested', value: o.verification.info_requested, to: '/admin/psychologists?tab=verification&status=info_requested' },
+              { label: 'Denied applications', value: o.verification.denied, to: '/admin/psychologists?tab=verification&status=denied' },
+              { label: 'Credential updates', value: o.verification.credential_updates, to: '/admin/psychologists?tab=verification&status=approved', alert: true },
             ]} />
             <StatGroup icon={IconCreditCard} tint="bg-emerald-100 text-emerald-700" title="Subscriptions" primary={o.subscriptions.active} primaryLabel={`active of ${o.subscriptions.barangays} barangays`} to="/admin/subscriptions" rows={[
               { label: 'Expiring within 30 days', value: o.subscriptions.expiring_30d, to: '/admin/subscriptions', alert: true },

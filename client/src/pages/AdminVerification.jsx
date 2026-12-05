@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { IconClipboardCheck, IconSearch, IconEye, IconFileText, IconCircleCheck, IconX } from '@tabler/icons-react';
+import { IconClipboardCheck, IconStethoscope, IconSearch, IconEye, IconFileText, IconCircleCheck, IconX } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import ApplicationDetailModal from '../components/verification/ApplicationDetailModal';
@@ -43,7 +43,7 @@ function toApplicant(source) {
   };
 }
 
-function AdminVerification() {
+function AdminVerification({ tabs = null }) {
   const [applications, setApplications] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
@@ -140,12 +140,13 @@ function AdminVerification() {
       <div className="flex items-start justify-between gap-4 mb-1">
         <div>
           <h1 className="font-display text-2xl font-semibold flex items-center gap-2">
-            <IconClipboardCheck size={22} className="text-brand-primary" /> Verification
+            {tabs ? <IconStethoscope size={22} className="text-brand-primary" /> : <IconClipboardCheck size={22} className="text-brand-primary" />} {tabs ? 'Psychologists' : 'Verification'}
           </h1>
           <p className="text-brand-ink/60 text-sm">Review psychologist license applications.</p>
         </div>
         <AdminTopBar />
       </div>
+      {tabs}
 
       {toast && (
         <div role="status" className="fixed top-5 left-1/2 -translate-x-1/2 z-70 flex items-center gap-2 bg-brand-primary text-white text-sm font-medium pl-4 pr-2 py-2.5 rounded-full shadow-lg max-w-[calc(100vw-2rem)]">

@@ -4,6 +4,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildPsychologists } from '../utils/lguReports';
 import PsychologistProfileModal from '../components/PsychologistProfileModal';
 import { AvailabilityTag } from '../components/PsychologistCard';
 import { API_URL, authHeader } from '../config';
@@ -128,7 +130,10 @@ function LguPsychologistDirectory() {
           </h1>
           <p className="text-brand-ink/60 text-sm">Every verified psychologist available to residents on OpenUp.</p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="Psychologist Directory Report" auditKey="lgu-psychologists" periods={['custom', 'all']} build={buildPsychologists} />
+          <LguTopBar />
+        </div>
       </div>
 
       {error && (

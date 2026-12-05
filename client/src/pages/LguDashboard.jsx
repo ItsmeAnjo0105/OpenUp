@@ -6,6 +6,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildDashboard } from '../utils/lguReports';
 import IssueCreditsModal from '../components/IssueCreditsModal';
 import EngagementChart from '../components/EngagementChart';
 import { API_URL, authHeader } from '../config';
@@ -60,7 +62,10 @@ function LguDashboard() {
           </h1>
           <p className="text-brand-ink/60 text-sm">Your barangay's mental wellness overview.</p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="LGU Dashboard Summary" auditKey="lgu-dashboard" periods={['week', 'month', 'quarter', 'year']} build={buildDashboard} />
+          <LguTopBar />
+        </div>
       </div>
 
       {error && <p className="text-sm text-red-600 mb-4 mt-4">{error}</p>}

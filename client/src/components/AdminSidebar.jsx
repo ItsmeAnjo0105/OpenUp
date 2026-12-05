@@ -11,7 +11,6 @@ const items = [
   { group: 'Main', label: 'LGU Accounts', path: '/admin/lgu-accounts', icon: '🏛️', color: 'bg-sky-400/20' },
   { group: 'Main', label: 'Residents', path: '/admin/residents', icon: '👥', color: 'bg-indigo-400/20' },
   { group: 'Main', label: 'Psychologists', path: '/admin/psychologists', icon: '🧑‍⚕️', color: 'bg-violet-400/20' },
-  { group: 'Main', label: 'Verification', path: '/admin/verification', icon: '✅', color: 'bg-green-400/20' },
   { group: 'Main', label: 'Appointments', path: '/admin/appointments', icon: '📅', color: 'bg-teal-400/20' },
   { group: 'Main', label: 'Testimonials', path: '/admin/community', icon: '💬', color: 'bg-fuchsia-400/20' },
   { group: 'Main', label: 'Resources', path: '/admin/resources', icon: '📚', color: 'bg-lime-400/20' },

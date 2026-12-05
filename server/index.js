@@ -1783,7 +1783,7 @@ async function notifyAdmins(title, body) {
   const { data: admins } = await supabase.from('User').select('user_id').eq('role', 'admin');
   if (!admins?.length) return;
   const { error } = await sendNotifications(admins.map((a) => ({
-    user_id: a.user_id, type: 'system', title, body, link: '/admin/verification', read: false,
+    user_id: a.user_id, type: 'system', title, body, link: '/admin/psychologists?tab=verification&status=pending', read: false,
   })));
   if (error) console.error('[verification] could not notify admins:', error.message);
 }
@@ -3349,15 +3349,34 @@ app.get('/lgu/me/monthly-report', requireAuth, requireRole('lgu'), async (req, r
     .single();
   if (barangayError || !barangay) return res.status(404).json({ error: 'Barangay not found' });
 
-  const monthParam = req.query.month; // 'YYYY-MM'
-  const periodStart = monthParam ? new Date(`${monthParam}-01T00:00:00Z`) : new Date();
-  periodStart.setDate(1);
-  periodStart.setHours(0, 0, 0, 0);
-  if (Number.isNaN(periodStart.getTime())) return res.status(400).json({ error: 'Invalid month' });
-  const periodEnd = new Date(periodStart);
-  periodEnd.setMonth(periodEnd.getMonth() + 1);
-  const previousPeriodStart = new Date(periodStart);
-  previousPeriodStart.setMonth(previousPeriodStart.getMonth() - 1);
+  // Either ?from=YYYY-MM-DD&to=YYYY-MM-DD (Philippine dates, inclusive; used by
+  // Export Report) or the original ?month=YYYY-MM. The comparison period is the
+  // same length immediately before.
+  const ymd = /^\d{4}-\d{2}-\d{2}$/;
+  let periodStart, periodEnd, previousPeriodStart, periodLabel;
+  if (req.query.from || req.query.to) {
+    const { from, to } = req.query;
+    if (!ymd.test(from || '') || !ymd.test(to || '')) return res.status(400).json({ error: 'Dates must look like YYYY-MM-DD.' });
+    if (from > to) return res.status(400).json({ error: 'The end date cannot be earlier than the start date.' });
+    periodStart = new Date(`${from}T00:00:00+08:00`);
+    periodEnd = new Date(new Date(`${to}T00:00:00+08:00`).getTime() + 86400000);
+    if (Number.isNaN(periodStart.getTime()) || Number.isNaN(periodEnd.getTime())) return res.status(400).json({ error: 'Invalid date.' });
+    previousPeriodStart = new Date(periodStart.getTime() - (periodEnd - periodStart));
+    const fmt = (d, o) => new Date(`${d}T12:00:00+08:00`).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', ...o });
+    periodLabel = from === to ? fmt(from, { month: 'long', day: 'numeric', year: 'numeric' })
+      : `${fmt(from, { month: 'short', day: 'numeric', year: 'numeric' })} – ${fmt(to, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  } else {
+    const monthParam = req.query.month; // 'YYYY-MM'
+    periodStart = monthParam ? new Date(`${monthParam}-01T00:00:00Z`) : new Date();
+    periodStart.setDate(1);
+    periodStart.setHours(0, 0, 0, 0);
+    if (Number.isNaN(periodStart.getTime())) return res.status(400).json({ error: 'Invalid month' });
+    periodEnd = new Date(periodStart);
+    periodEnd.setMonth(periodEnd.getMonth() + 1);
+    previousPeriodStart = new Date(periodStart);
+    previousPeriodStart.setMonth(previousPeriodStart.getMonth() - 1);
+    periodLabel = periodStart.toLocaleDateString('en-PH', { month: 'long', year: 'numeric' });
+  }
 
   const { data: residents, error: residentsError } = await supabase
     .from('User')
@@ -3400,7 +3419,7 @@ app.get('/lgu/me/monthly-report', requireAuth, requireRole('lgu'), async (req, r
 
   res.json({
     barangay,
-    period_label: periodStart.toLocaleDateString('en-PH', { month: 'long', year: 'numeric' }),
+    period_label: periodLabel,
     resident_count: residentIds.length,
     sessions_requested: periodBookings.length,
     sessions_confirmed: periodBookings.filter((b) => b.status === 'confirmed').length,
@@ -4029,6 +4048,13 @@ const risk = require('./riskCases').createRiskModule({
   supabase, app, requireAuth, requireRole, getOwnBarangayId, getLguUserIdForBarangay, notifyUser,
 });
 
+// Period-filtered data for the barangay Export Report dialog (lguExports.js).
+require('./lguExports').createLguExports({
+  supabase, app, requireAuth, requireRole, getOwnBarangayId, fetchAllRows: (b) => fetchAllRows(b),
+  wellnessIndexFrom, minGroupSize: MIN_GROUP_SIZE, getActiveManualFlagsByResident: () => getActiveManualFlagsByResident(),
+  activityLabel: require('./lguInsights').activityLabel, riskStatusLabel: risk.STATUS_LABEL,
+});
+
 // GET /lgu/me/monitoring?range=week|month|quarter -- the Barangay
 // Administrator's own barangay only (taken from their account, never from
 // the request).
@@ -4386,13 +4412,14 @@ app.get('/lgu/me/funding', requireAuth, requireRole('lgu'), async (req, res) => 
   if (!barangayId) return res.status(404).json({ error: 'Account not found' });
   await syncSubscriptions(barangayId);
 
-  const [budgetRes, subRes, reqRes, issuanceRes, fundingRes, creditRes] = await Promise.all([
+  const [budgetRes, subRes, reqRes, issuanceRes, fundingRes, creditRes, brgyRes] = await Promise.all([
     supabase.from('Budget').select('total_funded, total_spent, created_at').eq('barangay_id', barangayId).maybeSingle(),
     supabase.from('Subscription').select('*').eq('barangay_id', barangayId).maybeSingle(),
     supabase.from('Subscription_Request').select('*').eq('barangay_id', barangayId).order('requested_at', { ascending: false }).limit(5),
     supabase.from('Subscription_Credit_Issuance').select('issuance_id, plan_name, amount, issued_at').eq('barangay_id', barangayId),
     supabase.from('Budget_Funding').select('funding_id, amount, source, funded_at').eq('barangay_id', barangayId),
     supabase.from('Care_Credit').select('credit_id, amount, status, created_at, User(name)').eq('barangay_id', barangayId).order('created_at', { ascending: false }),
+    supabase.from('Barangay').select('name').eq('barangay_id', barangayId).maybeSingle(),
   ]);
   if (budgetRes.error) return res.status(500).json({ error: budgetRes.error.message });
   if (creditRes.error) return res.status(500).json({ error: creditRes.error.message });
@@ -4435,6 +4462,7 @@ app.get('/lgu/me/funding', requireAuth, requireRole('lgu'), async (req, res) => 
   const credits = creditRes.data || [];
   const open = (reqRes.data || []).find((r) => OPEN_REQUEST_STATUSES.includes(r.status)) || null;
   res.json({
+    barangay: brgyRes.data?.name || null,
     budget: {
       funded, spent, remaining,
       pct_spent: funded > 0 ? Math.min(100, Math.round((spent / funded) * 1000) / 10) : 0,
@@ -4861,45 +4889,8 @@ app.get('/admin/bookings', requireAuth, requireRole('admin'), async (req, res) =
   res.json(data);
 });
 
-// POST /admin/bookings/:id/cancel — see db/admin_booking_management.sql. Releases any
-// reserved/used credit and marks the Payment refunded or cancelled as appropriate.
-app.post('/admin/bookings/:id/cancel', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data, error } = await supabase.rpc('admin_cancel_booking', { p_booking_id: req.params.id });
-
-  if (error) {
-    if (error.message === 'BOOKING_NOT_FOUND') return res.status(404).json({ error: 'Booking not found' });
-    if (error.message === 'ALREADY_TERMINAL') return res.status(409).json({ error: 'This booking is already cancelled or declined' });
-    return res.status(500).json({ error: error.message });
-  }
-
-  res.json(data);
-});
-
-// POST /admin/bookings/:id/reassign — body: { psychologist_id }. Recomputes the
-// Payment against the new psychologist's own session_price if already confirmed.
-app.post('/admin/bookings/:id/reassign', requireAuth, requireRole('admin'), async (req, res) => {
-  const { psychologist_id } = req.body;
-  if (!psychologist_id) return res.status(400).json({ error: 'psychologist_id is required' });
-
-  const { data, error } = await supabase.rpc('admin_reassign_booking', {
-    p_booking_id: req.params.id,
-    p_new_psychologist_id: psychologist_id,
-  });
-
-  if (error) {
-    if (error.message === 'BOOKING_NOT_FOUND') return res.status(404).json({ error: 'Booking not found' });
-    if (error.message === 'ALREADY_TERMINAL') return res.status(409).json({ error: 'This booking is already cancelled or declined' });
-    if (error.message === 'NEW_PSYCHOLOGIST_NOT_FOUND_OR_UNVERIFIED') {
-      return res.status(404).json({ error: 'That psychologist was not found or is not verified' });
-    }
-    if (error.code === '23505') {
-      return res.status(409).json({ error: 'That psychologist already has a booking at this exact time' });
-    }
-    return res.status(500).json({ error: error.message });
-  }
-
-  res.json(data);
-});
+// POST /admin/bookings/:id/cancel and /reassign now live in adminAppointments.js
+// (registered below, after isOfferedSlot).
 
 // POST /bookings — claim credit + create Booking + create Payment as one Postgres
 // transaction (see db/create_booking_transaction.sql). If any step fails — including
@@ -4980,6 +4971,14 @@ async function isOfferedSlot(psychologistId, iso, ignoreBookingId) {
   return Boolean(avail?.[dateStr]?.slots?.includes(label));
 }
 
+// Super Admin Appointment Management -- see adminAppointments.js.
+require('./adminAppointments').createAdminAppointments({
+  supabase, app, requireAuth, requireRole, fetchAllRows, isOfferedSlot,
+  expireUnpaidAppointments: () => expireUnpaidAppointments(), // defined further down
+  notifyUser, writeAudit, fmtDate, fmtTime, drName,
+  residentLink: RESIDENT_APPT_LINK, psychLink: PSYCH_APPT_LINK, sessionMinutes: SESSION_MINUTES,
+});
+
 // POST /bookings -- resident requests an appointment. Status: Pending Approval.
 // No payment and no Care Credit are taken here.
 app.post('/bookings', requireAuth, requireRole('resident'), async (req, res) => {
@@ -4995,6 +4994,17 @@ app.post('/bookings', requireAuth, requireRole('resident'), async (req, res) => 
   if (!psych?.is_verified || psych.session_price == null) return res.status(404).json({ error: 'This psychologist is not available for booking right now' });
   if (Array.isArray(psych.consultation_types) && psych.consultation_types.length && !psych.consultation_types.includes(consultationMode)) {
     return res.status(400).json({ error: 'This psychologist does not offer that consultation type' });
+  }
+  {
+    // No duplicate bookings: the resident can't hold two live sessions that overlap.
+    const startMs = new Date(schedule).getTime();
+    const span = SESSION_MINUTES * 60000;
+    if (Number.isNaN(startMs)) return res.status(400).json({ error: 'Choose a valid date and time' });
+    const { data: mine } = await supabase
+      .from('Booking').select('booking_id').eq('resident_id', req.user.user_id)
+      .not('status', 'in', '(cancelled,declined,reschedule_rejected)')
+      .gte('schedule', new Date(startMs - span + 1000).toISOString()).lte('schedule', new Date(startMs + span - 1000).toISOString());
+    if (mine?.length) return res.status(409).json({ error: 'You already have an appointment at this time. Please choose another schedule.' });
   }
   if (!(await isOfferedSlot(psych.psychologist_id, schedule))) {
     return res.status(409).json({ error: 'That time is no longer available. Please choose another schedule.' });
@@ -6948,123 +6958,131 @@ app.post('/admin/budgets/:barangayId/fund', requireAuth, requireRole('admin'), a
   res.status(201).json(data);
 });
 
-// GET /admin/accomplishment-report — per-barangay activity summary: residents,
-// counseling sessions, care credits, and budget. Wired to the Admin role for now
-// since there's no separate LGU account type yet (same gap as Resource & Budget
-// Management) -- "Generate Barangay Report (Own)" is simulated here by picking
-// one barangay from the full list rather than a real per-LGU login scope.
+// Admin Reports: both endpoints take an optional reporting period
+// ?from=YYYY-MM-DD&to=YYYY-MM-DD (Philippine dates, inclusive); the default is
+// the last 12 months (1st of the month 11 months ago -> today).
+const { bucketsFor: reportBuckets } = require('./lguExports');
+function adminReportRange(q) {
+  const TZ = 'Asia/Manila';
+  const ymd = (d) => d.toLocaleDateString('en-CA', { timeZone: TZ });
+  const today = ymd(new Date());
+  let { from, to } = q;
+  if (!from && !to) {
+    const [y, m] = today.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m - 12, 1));
+    from = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
+    to = today;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '')) return { error: 'Dates must look like YYYY-MM-DD.' };
+  if (to < from) return { error: 'The end date cannot be earlier than the start date.' };
+  const startIso = new Date(`${from}T00:00:00+08:00`).toISOString();
+  const endIso = new Date(new Date(`${to}T00:00:00+08:00`).getTime() + 86400000).toISOString();
+  const inRange = (t) => { if (!t) return false; const d = ymd(new Date(t)); return d >= from && d <= to; };
+  return { from, to, startIso, endIso, inRange, dayOf: (t) => ymd(new Date(t)) };
+}
+// One bucket per session state: completed / confirmed (not yet completed) /
+// pending (awaiting approval, payment or a reschedule reply) / cancelled.
+function sessionState(b) {
+  if (b.status === 'confirmed' && b.completed_at) return 'completed';
+  if (b.status === 'confirmed' || b.status === 'reschedule_accepted') return 'confirmed';
+  if (['pending', 'awaiting_payment', 'reschedule_proposed'].includes(b.status)) return 'pending';
+  return 'cancelled';
+}
+
+// GET /admin/accomplishment-report — per-barangay totals for the period:
+// sessions by session date, Care Credits by issue date, new residents by
+// registration date. Residents (registered now) and budget are as of today.
 app.get('/admin/accomplishment-report', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data: barangays, error: bError } = await supabase.from('Barangay').select('barangay_id, name, city');
-  if (bError) return res.status(500).json({ error: bError.message });
+  const R = adminReportRange(req.query);
+  if (R.error) return res.status(400).json({ error: R.error });
+  const [bRes, uRes, bkRes, cRes, budRes] = await Promise.all([
+    supabase.from('Barangay').select('barangay_id, name, city').order('name'),
+    fetchAllRows(() => supabase.from('User').select('user_id, barangay_id, created_at').eq('role', 'resident')).then((data) => ({ data })).catch((error) => ({ error })),
+    fetchAllRows(() => supabase.from('Booking').select('status, completed_at, User(barangay_id)').gte('schedule', R.startIso).lt('schedule', R.endIso)).then((data) => ({ data })).catch((error) => ({ error })),
+    fetchAllRows(() => supabase.from('Care_Credit').select('barangay_id, amount, status').gte('created_at', R.startIso).lt('created_at', R.endIso)).then((data) => ({ data })).catch((error) => ({ error })),
+    supabase.from('Budget').select('*'),
+  ]);
+  for (const r of [bRes, uRes, bkRes, cRes, budRes]) if (r.error) return res.status(500).json({ error: r.error.message });
+  const budgetByBarangay = Object.fromEntries(budRes.data.map((b) => [b.barangay_id, b]));
 
-  const { data: residents, error: residentsError } = await supabase
-    .from('User')
-    .select('user_id, barangay_id')
-    .eq('role', 'resident');
-  if (residentsError) return res.status(500).json({ error: residentsError.message });
-
-  const { data: bookings, error: bookingsError } = await supabase
-    .from('Booking')
-    .select('status, User(barangay_id)');
-  if (bookingsError) return res.status(500).json({ error: bookingsError.message });
-
-  const { data: credits, error: creditsError } = await supabase
-    .from('Care_Credit')
-    .select('barangay_id, amount, status');
-  if (creditsError) return res.status(500).json({ error: creditsError.message });
-
-  const { data: budgets, error: budgetError } = await supabase.from('Budget').select('*');
-  if (budgetError) return res.status(500).json({ error: budgetError.message });
-
-  const budgetByBarangay = Object.fromEntries(budgets.map((b) => [b.barangay_id, b]));
-
-  res.json(barangays.map((barangay) => {
-    const residentCount = residents.filter((u) => u.barangay_id === barangay.barangay_id).length;
-
-    const barangayBookings = bookings.filter((b) => b.User?.barangay_id === barangay.barangay_id);
-    const confirmedSessions = barangayBookings.filter((b) => b.status === 'confirmed').length;
-
-    const barangayCredits = credits.filter((c) => c.barangay_id === barangay.barangay_id);
-    const creditsIssued = barangayCredits.reduce((sum, c) => sum + Number(c.amount), 0);
-    const creditsUsed = barangayCredits.filter((c) => c.status === 'used').reduce((sum, c) => sum + Number(c.amount), 0);
-
-    const budget = budgetByBarangay[barangay.barangay_id];
-    const budgetFunded = budget ? Number(budget.total_funded) : 0;
-    const budgetSpent = budget ? Number(budget.total_spent) : 0;
-
+  res.json(bRes.data.map((barangay) => {
+    const id = barangay.barangay_id;
+    const residents = uRes.data.filter((u) => u.barangay_id === id);
+    const bookings = bkRes.data.filter((b) => b.User?.barangay_id === id);
+    const credits = cRes.data.filter((c) => c.barangay_id === id);
+    const budget = budgetByBarangay[id];
+    const funded = budget ? Number(budget.total_funded) : 0;
+    const spent = budget ? Number(budget.total_spent) : 0;
     return {
-      barangay_id: barangay.barangay_id,
-      name: barangay.name,
-      city: barangay.city,
-      resident_count: residentCount,
-      session_count: barangayBookings.length,
-      confirmed_session_count: confirmedSessions,
-      care_credits_issued: creditsIssued,
-      care_credits_used: creditsUsed,
-      budget_funded: budgetFunded,
-      budget_spent: budgetSpent,
-      budget_remaining: budgetFunded - budgetSpent,
+      barangay_id: id, name: barangay.name, city: barangay.city,
+      resident_count: residents.length,
+      new_residents: residents.filter((u) => R.inRange(u.created_at)).length,
+      session_count: bookings.length,
+      confirmed_session_count: bookings.filter((b) => ['confirmed', 'completed'].includes(sessionState(b))).length,
+      completed_session_count: bookings.filter((b) => sessionState(b) === 'completed').length,
+      care_credits_issued: credits.reduce((sum, c) => sum + Number(c.amount), 0),
+      care_credits_issued_count: credits.length,
+      care_credits_used: credits.filter((c) => c.status === 'used').reduce((sum, c) => sum + Number(c.amount), 0),
+      budget_funded: funded, budget_spent: spent, budget_remaining: funded - spent,
     };
   }));
 });
 
-// GET /admin/platform-report — "Reports & Analytics": platform-WIDE trends,
-// not per-barangay like Accomplishment Report above. Last 12 months of real
-// signups and sessions, plus a real payments summary.
+// GET /admin/platform-report — platform-WIDE trends for the period, grouped by
+// day / week / month automatically. Payments: money collected = paid payments
+// by their paid date (one payment per booking is never counted twice).
 app.get('/admin/platform-report', requireAuth, requireRole('admin'), async (req, res) => {
-  const [usersRes, bookingsRes, paymentsRes] = await Promise.all([
-    supabase.from('User').select('role, created_at'),
-    supabase.from('Booking').select('status, schedule'),
-    supabase.from('Payment').select('amount, platform_fee, psychologist_payout, status, created_at'),
-  ]);
-  if (usersRes.error) return res.status(500).json({ error: usersRes.error.message });
-  if (bookingsRes.error) return res.status(500).json({ error: bookingsRes.error.message });
-  if (paymentsRes.error) return res.status(500).json({ error: paymentsRes.error.message });
-
-  const months = [];
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(1);
-    d.setMonth(d.getMonth() - i);
-    months.push({ year: d.getFullYear(), month: d.getMonth(), label: d.toLocaleDateString('en-PH', { month: 'short', year: '2-digit' }) });
+  const R = adminReportRange(req.query);
+  if (R.error) return res.status(400).json({ error: R.error });
+  let users; let bookings; let payments;
+  try {
+    [users, bookings, payments] = await Promise.all([
+      fetchAllRows(() => supabase.from('User').select('role, created_at').gte('created_at', R.startIso).lt('created_at', R.endIso)),
+      fetchAllRows(() => supabase.from('Booking').select('status, schedule, completed_at').gte('schedule', R.startIso).lt('schedule', R.endIso)),
+      fetchAllRows(() => supabase.from('Payment').select('amount, platform_fee, psychologist_payout, status, created_at, paid_at')),
+    ]);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
-  const monthKey = (dateStr) => {
-    const d = new Date(dateStr);
-    return `${d.getFullYear()}-${d.getMonth()}`;
-  };
+  const buckets = reportBuckets(R.from, R.to);
+  const inB = (bk, t) => { if (!t) return false; const d = R.dayOf(t); return d >= bk.start && d <= bk.end; };
 
-  const signupsByMonth = months.map((m) => {
-    const key = `${m.year}-${m.month}`;
-    const inMonth = usersRes.data.filter((u) => monthKey(u.created_at) === key);
-    return {
-      label: m.label,
-      residents: inMonth.filter((u) => u.role === 'resident').length,
-      psychologists: inMonth.filter((u) => u.role === 'psychologist').length,
-    };
+  const signups = buckets.map((bk) => {
+    const inIt = users.filter((u) => inB(bk, u.created_at));
+    return { label: bk.label, residents: inIt.filter((u) => u.role === 'resident').length, psychologists: inIt.filter((u) => u.role === 'psychologist').length };
   });
-
-  const sessionsByMonth = months.map((m) => {
-    const key = `${m.year}-${m.month}`;
-    const inMonth = bookingsRes.data.filter((b) => monthKey(b.schedule) === key);
-    return {
-      label: m.label,
-      confirmed: inMonth.filter((b) => b.status === 'confirmed').length,
-      pending: inMonth.filter((b) => b.status === 'pending').length,
-      cancelled: inMonth.filter((b) => b.status === 'cancelled' || b.status === 'declined').length,
-    };
+  const sessions = buckets.map((bk) => {
+    const inIt = bookings.filter((b) => inB(bk, b.schedule));
+    const count = (st) => inIt.filter((b) => sessionState(b) === st).length;
+    return { label: bk.label, completed: count('completed'), confirmed: count('confirmed'), pending: count('pending'), cancelled: count('cancelled') };
   });
-
-  const paidPayments = paymentsRes.data.filter((p) => p.status === 'paid');
+  // A paid payment counts in the period it was paid (fallback: created).
+  const paid = payments.filter((p) => p.status === 'paid' && R.inRange(p.paid_at || p.created_at));
+  const revenue = buckets.map((bk) => {
+    const inIt = paid.filter((p) => inB(bk, p.paid_at || p.created_at));
+    return { label: bk.label, collected: inIt.reduce((a, p) => a + Number(p.amount || 0), 0), fees: inIt.reduce((a, p) => a + Number(p.platform_fee || 0), 0) };
+  });
+  const sum = (k) => sessions.reduce((a, x) => a + x[k], 0);
 
   res.json({
-    signups_by_month: signupsByMonth,
-    sessions_by_month: sessionsByMonth,
+    range: { from: R.from, to: R.to },
+    // kept for compatibility with older clients
+    signups_by_month: signups,
+    sessions_by_month: sessions.map((x) => ({ ...x, confirmed: x.confirmed + x.completed })),
+    signups, sessions, revenue,
+    totals: {
+      new_residents: users.filter((u) => u.role === 'resident').length,
+      new_psychologists: users.filter((u) => u.role === 'psychologist').length,
+      sessions: bookings.length,
+      completed: sum('completed'), confirmed: sum('confirmed'), pending: sum('pending'), cancelled: sum('cancelled'),
+    },
     payments: {
-      total_collected: paidPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0),
-      platform_fees: paidPayments.reduce((sum, p) => sum + Number(p.platform_fee || 0), 0),
-      psychologist_payouts: paidPayments.reduce((sum, p) => sum + Number(p.psychologist_payout || 0), 0),
-      pending_count: paymentsRes.data.filter((p) => p.status === 'pending').length,
-      paid_count: paidPayments.length,
+      total_collected: paid.reduce((a, p) => a + Number(p.amount || 0), 0),
+      platform_fees: paid.reduce((a, p) => a + Number(p.platform_fee || 0), 0),
+      psychologist_payouts: paid.reduce((a, p) => a + Number(p.psychologist_payout || 0), 0),
+      paid_count: paid.length,
+      pending_count: payments.filter((p) => p.status === 'pending').length, // waiting now
+      refunded_count: payments.filter((p) => p.status === 'refunded' && R.inRange(p.created_at)).length,
     },
   });
 });

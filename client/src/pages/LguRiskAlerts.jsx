@@ -7,6 +7,8 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import ExportReportButton from '../components/ExportReportButton';
+import { buildRiskCases } from '../utils/lguReports';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
 import { playHover, playClick } from '../utils/sound';
@@ -407,7 +409,10 @@ function LguRiskAlerts() {
           <h1 className="font-display text-2xl font-semibold flex items-center gap-2"><IconAlertTriangle size={22} className="text-brand-primary" /> Resident Risk Monitoring</h1>
           <p className="text-brand-ink/60 text-sm">Safety alerts, cases and follow-ups for residents of your barangay.</p>
         </div>
-        <LguTopBar />
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <ExportReportButton reportName="Barangay Risk Alerts Report" auditKey="lgu-risk-alerts" periods={['month', 'year', 'custom']} personal build={buildRiskCases} />
+          <LguTopBar />
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 mt-6 mb-5">

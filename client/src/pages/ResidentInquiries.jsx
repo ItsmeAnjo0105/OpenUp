@@ -346,11 +346,8 @@ function ResidentInquiries() {
   const toggleCall = () => {
     if (!callBookingId) return;
     playClick();
-    setInCall((v) => {
-      const next = !v;
-      if (next) fetch(`${API_URL}/bookings/${callBookingId}/start-call`, { method: 'POST', headers: authHeader() }).catch(() => {});
-      return next;
-    });
+    // The call card rings the resident once you are in the room.
+    setInCall((v) => !v);
   };
 
   return (
@@ -551,7 +548,7 @@ function ResidentInquiries() {
 
               {inCall && callBookingId && (
                 <div className="p-4 border-b border-brand-ink/10 shrink-0">
-                  <CounselingSession bookingId={callBookingId} name={user?.name} role={user?.role} />
+                  <CounselingSession bookingId={callBookingId} role={user?.role} variant="embedded" autoJoin onLeave={() => setInCall(false)} />
                 </div>
               )}
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import PsychologistSidebar from './PsychologistSidebar';
 import ReminderBanner from './ReminderBanner';
+import CallNotificationBanner from './CallNotificationBanner';
 import { useAppShell } from '../utils/useAppShell';
 import { useSessionGuard } from '../utils/sessionGuard';
 import SessionLoading from './SessionLoading';
@@ -17,6 +18,7 @@ function PsychologistLayout({ children }) {
   return (
     <div className="flex h-dvh overflow-hidden bg-brand-bg">
       <ReminderBanner />
+      <CallNotificationBanner />
       <PsychologistSidebar user={user} sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
 
       {sidebarOpen && (

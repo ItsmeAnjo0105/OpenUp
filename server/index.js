@@ -5943,27 +5943,21 @@ app.get('/bookings/:id', requireAuth, async (req, res) => {
   res.json(data);
 });
 
-// POST /bookings/:id/start-call — the psychologist's "Audio call" button hits this
-// so the resident gets a real-time pop-up to join, instead of having to guess
-// their psychologist is already waiting in the room.
-app.post('/bookings/:id/start-call', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const psychologistId = await getOwnPsychologistId(req.user.user_id);
-  if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
-
-  const { data: booking, error } = await supabase
-    .from('Booking')
-    .select('booking_id, resident_id, psychologist_id, schedule, User(name)')
-    .eq('booking_id', req.params.id)
-    .single();
-
-  if (error || !booking) return res.status(404).json({ error: 'Booking not found' });
-  if (booking.psychologist_id !== psychologistId) return res.status(403).json({ error: 'This is not your session' });
-
-  io.to(`user-${booking.resident_id}`).emit('call-started', {
-    booking_id: booking.booking_id,
-    psychologist_name: req.user.name,
-  });
-
+// POST /bookings/:id/start-call -- whoever joins the session call first rings
+// the other participant with a real-time "Join call" pop-up.
+app.post('/bookings/:id/start-call', requireAuth, async (req, res) => {
+  const ctx = await loadCallContext(req.params.id, req.user);
+  if (ctx.error) return res.status(ctx.status).json({ error: ctx.error });
+  if (ctx.state !== 'open') return res.status(409).json({ error: CALL_STATE_ERRORS[ctx.state], ...ctx.info });
+  const otherUserId = ctx.isPsychologist ? ctx.booking.resident_id : ctx.booking.Psychologist?.user_id;
+  if (otherUserId) {
+    io.to('user-' + otherUserId).emit('call-started', {
+      booking_id: ctx.booking.booking_id,
+      caller_name: req.user.name,
+      caller_role: ctx.isPsychologist ? 'psychologist' : 'resident',
+      psychologist_name: ctx.isPsychologist ? req.user.name : undefined, // older clients
+    });
+  }
   res.json({ started: true });
 });
 
@@ -7190,23 +7184,67 @@ app.get('/admin/platform-report', requireAuth, requireRole('admin'), async (req,
   });
 });
 
-// GET /jitsi-token/:bookingId?name=Joan&role=resident
-app.get('/jitsi-token/:bookingId', requireAuth, async (req, res) => {
-  const { bookingId } = req.params;
-  // Only the resident and the psychologist on this booking may join, and only
-  // once it is confirmed. Name and role come from their account, not the URL.
+// ---- 1:1 session audio call (8x8 JaaS) -------------------------------------
+// Only the booking's resident and psychologist may join, only once it is
+// confirmed and not yet completed, and only inside the call window: from
+// CALL_EARLY_MIN before the start until CALL_LATE_MIN after it (same as group
+// sessions). Names come from the accounts, never from the URL.
+const CALL_EARLY_MIN = 15;
+const CALL_LATE_MIN = 180;
+
+async function loadCallContext(bookingId, user) {
   const { data: booking } = await supabase
-    .from('Booking').select('resident_id, status, Psychologist(user_id)').eq('booking_id', bookingId).maybeSingle();
-  if (!booking) return res.status(404).json({ error: 'Session not found' });
-  const isResident = booking.resident_id === req.user.user_id;
-  const isPsychologist = booking.Psychologist?.user_id === req.user.user_id;
-  if (!isResident && !isPsychologist) return res.status(403).json({ error: 'You are not part of this session' });
-  if (booking.status !== 'confirmed') return res.status(409).json({ error: 'This session is not confirmed yet' });
-  const name = req.user.name;
+    .from('Booking')
+    .select('booking_id, resident_id, schedule, status, completed_at, User(name), Psychologist(user_id, User(name))')
+    .eq('booking_id', bookingId).maybeSingle();
+  if (!booking) return { status: 404, error: 'Session not found' };
+  const isResident = booking.resident_id === user.user_id;
+  const isPsychologist = booking.Psychologist?.user_id === user.user_id;
+  if (!isResident && !isPsychologist) return { status: 403, error: 'You are not part of this session' };
+  const start = new Date(booking.schedule).getTime();
+  const opensAt = new Date(start - CALL_EARLY_MIN * 60000);
+  const closesAt = new Date(start + CALL_LATE_MIN * 60000);
+  const now = Date.now();
+  let state = 'open';
+  if (booking.completed_at) state = 'completed';
+  else if (booking.status !== 'confirmed') state = 'unavailable';
+  else if (now < opensAt.getTime()) state = 'upcoming';
+  else if (now > closesAt.getTime()) state = 'ended';
+  return {
+    booking, isResident, isPsychologist, state,
+    info: {
+      booking_id: booking.booking_id,
+      state,
+      my_role: isPsychologist ? 'psychologist' : 'resident',
+      schedule: booking.schedule,
+      opens_at: opensAt.toISOString(),
+      closes_at: closesAt.toISOString(),
+      counterpart_name: isPsychologist ? (booking.User?.name || 'Your client') : (booking.Psychologist?.User?.name || 'Your psychologist'),
+    },
+  };
+}
 
-  const roomName = `openup-booking-${bookingId}`;
-  const isModerator = isPsychologist; // psychologist moderates the session
+const CALL_STATE_ERRORS = {
+  completed: 'This session has been completed, so the call is closed.',
+  unavailable: 'This session is not confirmed yet.',
+  upcoming: 'The call room is not open yet.',
+  ended: 'The call window for this session has ended.',
+};
 
+// GET /bookings/:id/call -- call status for the session page (no token).
+app.get('/bookings/:id/call', requireAuth, async (req, res) => {
+  const ctx = await loadCallContext(req.params.id, req.user);
+  if (ctx.error) return res.status(ctx.status).json({ error: ctx.error });
+  res.json(ctx.info);
+});
+
+// GET /jitsi-token/:bookingId -- a 1-hour room token, only while the call is open.
+app.get('/jitsi-token/:bookingId', requireAuth, async (req, res) => {
+  const ctx = await loadCallContext(req.params.bookingId, req.user);
+  if (ctx.error) return res.status(ctx.status).json({ error: ctx.error });
+  if (ctx.state !== 'open') return res.status(409).json({ error: CALL_STATE_ERRORS[ctx.state], ...ctx.info });
+
+  const roomName = 'openup-booking-' + ctx.booking.booking_id;
   const payload = {
     aud: 'jitsi',
     iss: 'chat',
@@ -7215,23 +7253,20 @@ app.get('/jitsi-token/:bookingId', requireAuth, async (req, res) => {
     exp: Math.floor(Date.now() / 1000) + 60 * 60, // 1 hour expiry
     context: {
       user: {
-        name: name || 'Guest',
-        moderator: isModerator,
+        id: String(req.user.user_id),
+        name: req.user.name || 'Guest',
+        moderator: ctx.isPsychologist, // psychologist moderates the session
       },
-      features: {
-        livestreaming: false,
-        recording: false,
-        transcription: false,
-      },
+      features: { livestreaming: false, recording: false, transcription: false },
     },
   };
-
-  const token = jwt.sign(payload, privateKey, {
-    algorithm: 'RS256',
-    header: { kid: process.env.JAAS_KEY_ID },
-  });
-
-  res.json({ token, room: `${process.env.JAAS_APP_ID}/${roomName}` });
+  let token;
+  try {
+    token = jwt.sign(payload, privateKey, { algorithm: 'RS256', header: { kid: process.env.JAAS_KEY_ID } });
+  } catch {
+    return res.status(503).json({ error: 'Audio calls are not set up on the server yet.' });
+  }
+  res.json({ token, room: process.env.JAAS_APP_ID + '/' + roomName, ...ctx.info });
 });
 
 // Group Sessions (schedule / edit / cancel / complete / attendance, resident

@@ -209,13 +209,7 @@ function Messages() {
             <div className="flex items-center gap-1.5 shrink-0">
               {active?.call_booking_id && (
                 <button
-                  onClick={() => {
-                    setInCall((v) => {
-                      const next = !v;
-                      if (next) fetch(`${API_URL}/bookings/${active.call_booking_id}/start-call`, { method: 'POST', headers: authHeader() }).catch(() => {});
-                      return next;
-                    });
-                  }}
+                  onClick={() => setInCall((v) => !v)}
                   className="interactive flex items-center gap-1.5 text-xs font-medium px-4 py-2 rounded-full text-white"
                   style={{ backgroundColor: '#2b4d3f' }}
                 >
@@ -262,7 +256,7 @@ function Messages() {
 
           {inCall && active?.call_booking_id && (
             <div className="p-4 border-b border-brand-ink/10">
-              <CounselingSession bookingId={active.call_booking_id} name={user.name} role={user.role} />
+              <CounselingSession bookingId={active.call_booking_id} role={user.role} variant="embedded" autoJoin onLeave={() => setInCall(false)} />
             </div>
           )}
 

@@ -11,6 +11,7 @@ import PsychologistTopBar from '../components/PsychologistTopBar';
 import { getJson } from '../utils/resourceApi';
 import { confirmAction } from '../utils/confirm';
 import { showToast } from '../utils/toast';
+import { SEVERITY } from '../utils/dass21';
 import { emojiForEntry, labelForEntry, LEVEL_FALLBACK_EMOJI } from '../utils/emotions';
 
 const send = (path, method, body) => getJson(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -223,13 +224,16 @@ function Wellness({ p }) {
         </section>
         <section className={card}>
           <h3 className="text-sm font-semibold mb-2">Wellness check-ins (assessments)</h3>
+          <p className="text-[11px] text-brand-ink/45 -mt-1 mb-2">Monthly DASS-21 screening: D = depression, A = anxiety, S = stress, each 0–42. A screening result, not a diagnosis.</p>
           {p.wellness.assessments.length === 0 ? <p className="text-sm text-brand-ink/50">No assessments yet.</p> : (
             <ul className="divide-y divide-brand-ink/[0.06]">
               {p.wellness.assessments.slice(0, 8).map((a) => (
                 <li key={a.created_at} className="py-2 flex items-center gap-3 text-sm">
                   <span className="text-brand-ink/55 w-28 shrink-0 text-xs">{fmtDate(a.created_at)}</span>
                   <span className="flex-1">{a.safety_flag ? <span className="inline-flex items-center gap-1 text-red-700"><IconAlertTriangle size={14} /> Possible safety concern flagged</span> : ({ low: 'Feeling steady', moderate: 'Some strain showing', elevated: 'Carrying a lot right now' })[a.overall_band] || '—'}</span>
-                  <span className="text-[11px] text-brand-ink/45">M {a.mood_score} · A {a.anxiety_score} · S {a.stress_score}</span>
+                  {a.instrument === 'dass21'
+                    ? <span className="text-[11px] text-brand-ink/55" title="DASS-21, each 0-42">D {a.mood_score} {SEVERITY[a.depression_severity]?.label || ''} · A {a.anxiety_score} {SEVERITY[a.anxiety_severity]?.label || ''} · S {a.stress_score} {SEVERITY[a.stress_severity]?.label || ''}</span>
+                    : <span className="text-[11px] text-brand-ink/45" title="Earlier quick check, each 0-15">M {a.mood_score} · A {a.anxiety_score} · S {a.stress_score} /15</span>}
                 </li>
               ))}
             </ul>

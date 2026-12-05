@@ -16,6 +16,15 @@ const isMissingSchema = (e) => /does not exist|schema cache|Could not find/i.tes
 const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null);
 
 function createClientWorkspace({ supabase, app, requireAuth, requireRole, getOwnPsychologistId, optionalConsentsOf, sendNotifications, phDate, isOnline = () => false }) {
+  // Shared wellness check-ins: monthly DASS-21 rows carry their own severities;
+  // older quick checks (0-15) are marked openup_v1. Works before and after
+  // db/assessment_dass21.sql is run.
+  async function loadAssessments(residentId) {
+    const q = (cols) => supabase.from('Assessment_Result').select(cols).eq('user_id', residentId).order('created_at', { ascending: false }).limit(50);
+    const r = await q('created_at, overall_band, mood_score, anxiety_score, stress_score, safety_flag, instrument, period_month, depression_severity, anxiety_severity, stress_severity');
+    if (!r.error) return r;
+    return q('created_at, overall_band, mood_score, anxiety_score, stress_score, safety_flag');
+  }
   const psych = [requireAuth, requireRole('psychologist')];
   const fail = (res, e) => res.status(isMissingSchema(e) ? 503 : 500).json({ error: isMissingSchema(e) ? MIGRATION_NOTE : e.message });
 
@@ -146,7 +155,7 @@ function createClientWorkspace({ supabase, app, requireAuth, requireRole, getOwn
         followUpsFor(psychologistId, [residentId]),
         supabase.from('Client_Progress_Note').select('note_id, title, session_date, created_at, updated_at').eq('psychologist_id', psychologistId).eq('resident_id', residentId),
         shared ? supabase.from('Mood_Entry').select('mood_level, mood_label, entry_date, tags').eq('user_id', residentId).order('entry_date', { ascending: true }).limit(1000) : { data: [] },
-        shared ? supabase.from('Assessment_Result').select('created_at, overall_band, mood_score, anxiety_score, stress_score, safety_flag').eq('user_id', residentId).order('created_at', { ascending: false }).limit(50) : { data: [] },
+        shared ? loadAssessments(residentId) : { data: [] },
       ]);
       if (bErr) throw bErr;
       if (!user) return res.status(404).json({ error: 'Resident not found' });

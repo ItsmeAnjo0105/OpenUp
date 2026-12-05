@@ -256,16 +256,26 @@ function createCompanionTools(supabase) {
     },
 
     async get_assessment_results(uid, { limit = 1 }) {
-      const { data, error } = await supabase.from('Assessment_Result')
-        .select('created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag')
-        .eq('user_id', uid).order('created_at', { ascending: false }).limit(Math.min(Math.max(Number(limit) || 1, 1), 5));
+      const lim = Math.min(Math.max(Number(limit) || 1, 1), 5);
+      const q = (cols) => supabase.from('Assessment_Result').select(cols).eq('user_id', uid).order('created_at', { ascending: false }).limit(lim);
+      let { data, error } = await q('created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag, instrument, depression_severity, anxiety_severity, stress_severity');
+      if (error) ({ data, error } = await q('created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag'));
       if (error) throw error;
       const band = (score) => (score >= 10 ? 'elevated' : score >= 5 ? 'moderate' : 'low');
+      const sev = (s) => String(s || '').replace('_', ' ');
       return {
         completed_count_shown: data.length,
-        how_to_read: 'Each area 0-15. low 0-4 = feeling steady; moderate 5-9 = some strain showing; elevated 10-15 = carrying a lot right now. Overall = highest area. Wellness check, not a diagnosis. Past results are listed under "Your previous check-ins" on the Assessment page.',
-        results: data.map((r) => ({
+        how_to_read: 'Monthly check-ins use the DASS-21: Depression, Anxiety and Stress are each scored 0-42 with their own severity levels (normal, mild, moderate, severe, extremely severe), about the past 7 days. Older "quick check" results used 0-15 per area (low / moderate / elevated). It is a screening and self-reflection tool, never a diagnosis -- do not label the person. Results are on the Wellness Check-In page.',
+        results: data.map((r) => (r.instrument === 'dass21' ? {
           taken: fmtDateTime(r.created_at),
+          version: 'monthly DASS-21 (0-42 per area)',
+          depression: { score: r.mood_score, severity: sev(r.depression_severity) },
+          anxiety: { score: r.anxiety_score, severity: sev(r.anxiety_severity) },
+          stress: { score: r.stress_score, severity: sev(r.stress_severity) },
+          ...(r.safety_flag ? { safety_question_answered_yes: true } : {}),
+        } : {
+          taken: fmtDateTime(r.created_at),
+          version: 'earlier quick check (0-15 per area)',
           mood: { score: r.mood_score, band: band(r.mood_score) },
           anxiety: { score: r.anxiety_score, band: band(r.anxiety_score) },
           stress: { score: r.stress_score, band: band(r.stress_score) },

@@ -9602,98 +9602,122 @@ app.get('/mood-entries/user/:userId', requireAuth, requireRole('resident'), ownR
   res.json(data);
 });
 
-const ASSESSMENT_SECTIONS = {
-  mood: ['A1', 'A2', 'A3', 'A4', 'A5'],
-  anxiety: ['B1', 'B2', 'B3', 'B4', 'B5'],
-  stress: ['C1', 'C2', 'C3', 'C4', 'C5'],
-};
+// ---- Monthly Mental Wellness Check-In (DASS-21) ------------------------------
+// See server/dass21.js for scoring and db/assessment_dass21.sql for storage.
+// One check-in per resident per calendar month (Philippine time); every
+// check-in is kept as its own row. Only the three scale scores are stored --
+// never the individual answers.
+const dass21 = require('./dass21');
+const phMonth = (d = new Date()) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }).slice(0, 7);
+function nextMonthStart(period) {
+  const [y, m] = period.split('-').map(Number);
+  return m === 12 ? (y + 1) + '-01-01' : y + '-' + String(m + 1).padStart(2, '0') + '-01';
+}
+const LEGACY_BAND = (score) => (score >= 10 ? 'elevated' : score >= 5 ? 'moderate' : 'low');
 
-const BAND_RANK = { low: 0, moderate: 1, elevated: 2 };
-
-function bandForScore(score) {
-  if (score >= 10) return 'elevated';
-  if (score >= 5) return 'moderate';
-  return 'low';
+function shapeAssessment(r) {
+  const base = { result_id: r.result_id, created_at: r.created_at, overall_band: r.overall_band, safety_flag: Boolean(r.safety_flag) };
+  if (r.instrument === 'dass21') {
+    return {
+      ...base, instrument: 'dass21', period_month: r.period_month,
+      depression: { score: r.mood_score, severity: r.depression_severity || dass21.severityFor('depression', r.mood_score) },
+      anxiety: { score: r.anxiety_score, severity: r.anxiety_severity || dass21.severityFor('anxiety', r.anxiety_score) },
+      stress: { score: r.stress_score, severity: r.stress_severity || dass21.severityFor('stress', r.stress_score) },
+    };
+  }
+  // Earlier 15-item quick check (0-15 per area) -- shown as history only.
+  return {
+    ...base, instrument: 'openup_v1',
+    legacy: {
+      mood: { score: r.mood_score, band: LEGACY_BAND(r.mood_score) },
+      anxiety: { score: r.anxiety_score, band: LEGACY_BAND(r.anxiety_score) },
+      stress: { score: r.stress_score, band: LEGACY_BAND(r.stress_score) },
+    },
+  };
 }
 
-// GET /assessment/me — the signed-in resident's own past results, newest
-// first, for "Your previous check-ins" on the Assessment page.
+// GET /assessment/me -- the signed-in resident's own check-ins (newest first)
+// and whether this month's check-in is done.
 app.get('/assessment/me', requireAuth, requireRole('resident'), async (req, res) => {
-  const { data, error } = await supabase
+  const period = phMonth();
+  let available = true;
+  let { data, error } = await supabase
     .from('Assessment_Result')
-    .select('result_id, created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag')
+    .select('result_id, created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag, instrument, period_month, depression_severity, anxiety_severity, stress_severity')
     .eq('user_id', req.user.user_id)
     .order('created_at', { ascending: false })
-    .limit(20);
-  if (error) return res.status(500).json({ error: 'Could not load your previous results.' });
-  res.json(data);
+    .limit(60);
+  if (error && /instrument|period_month|severity/.test(error.message)) {
+    available = false; // db/assessment_dass21.sql not run yet
+    ({ data, error } = await supabase.from('Assessment_Result')
+      .select('result_id, created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag')
+      .eq('user_id', req.user.user_id).order('created_at', { ascending: false }).limit(60));
+  }
+  if (error) return res.status(500).json({ error: 'Could not load your previous check-ins.' });
+  const results = data.map(shapeAssessment);
+  const current = results.find((r) => r.instrument === 'dass21' && r.period_month === period) || null;
+  res.json({
+    available,
+    this_month: { period, completed: Boolean(current), result_id: current?.result_id || null, next_available: nextMonthStart(period) },
+    results,
+  });
 });
 
-// POST /assessment — score the 4-point Mood/Anxiety/Stress sections, plus the
-// D1 safety-check item, which is scored separately and never averaged into
-// the wellness bands.
+// POST /assessment  { user_id, answers: { q1..q21: 0-3 }, safety: 0-3 }
+// The safety question is separate from the DASS-21: it is never added to any
+// score, and a "yes" opens the barangay safety follow-up (riskCases.js).
 app.post('/assessment', requireAuth, requireRole('resident'), ownRecordsOnly('body'), async (req, res) => {
-  const { user_id, answers } = req.body;
-
-  if (!user_id || !answers) {
-    return res.status(400).json({ error: 'user_id and answers are required' });
-  }
-
-  const sumSection = (keys) => keys.reduce((total, key) => total + (Number(answers[key]) || 0), 0);
-
-  const moodScore = sumSection(ASSESSMENT_SECTIONS.mood);
-  const anxietyScore = sumSection(ASSESSMENT_SECTIONS.anxiety);
-  const stressScore = sumSection(ASSESSMENT_SECTIONS.stress);
-  const safetyScore = Number(answers.D1) || 0;
+  const userId = req.user.user_id;
+  const scored = dass21.scoreDass21(req.body?.answers);
+  if (scored.error) return res.status(400).json({ error: scored.error });
+  const safetyScore = req.body?.safety;
+  if (!Number.isInteger(safetyScore) || safetyScore < 0 || safetyScore > 3) return res.status(400).json({ error: 'Please answer the final safety question.' });
   const safetyFlag = safetyScore > 0;
+  const { scores } = scored;
+  const period = phMonth();
 
-  const moodBand = bandForScore(moodScore);
-  const anxietyBand = bandForScore(anxietyScore);
-  const stressBand = bandForScore(stressScore);
-
-  // Highest band wins — a spike in one section shouldn't be masked by lower scores elsewhere.
-  const overallBand = [moodBand, anxietyBand, stressBand].reduce(
-    (worst, band) => (BAND_RANK[band] > BAND_RANK[worst] ? band : worst),
-    'low'
-  );
+  const { data: existing, error: exErr } = await supabase
+    .from('Assessment_Result').select('result_id')
+    .eq('user_id', userId).eq('instrument', 'dass21').eq('period_month', period).limit(1);
+  if (exErr && /instrument|period_month/.test(exErr.message)) {
+    return res.status(503).json({ error: 'The monthly check-in is being updated. Please try again later.' });
+  }
+  if (existing?.length) {
+    return res.status(409).json({ error: 'You have already completed this month’s check-in.', next_available: nextMonthStart(period), result_id: existing[0].result_id });
+  }
 
   const { data, error } = await supabase
     .from('Assessment_Result')
     .insert([{
-      user_id,
-      mood_score: moodScore,
-      anxiety_score: anxietyScore,
-      stress_score: stressScore,
-      overall_band: overallBand,
+      user_id: userId,
+      instrument: 'dass21',
+      period_month: period,
+      mood_score: scores.depression.score,
+      anxiety_score: scores.anxiety.score,
+      stress_score: scores.stress.score,
+      depression_severity: scores.depression.severity,
+      anxiety_severity: scores.anxiety.severity,
+      stress_severity: scores.stress.severity,
+      overall_band: dass21.overallBand(scores),
       safety_flag: safetyFlag,
       safety_score: safetyScore,
     }])
-    .select();
+    .select('result_id, created_at, mood_score, anxiety_score, stress_score, overall_band, safety_flag, instrument, period_month, depression_severity, anxiety_severity, stress_severity');
 
-  if (error) return res.status(500).json({ error: error.message });
+  if (error) {
+    if (error.code === '23505') return res.status(409).json({ error: 'You have already completed this month’s check-in.', next_available: nextMonthStart(period) });
+    if (/instrument|period_month|severity/.test(error.message)) return res.status(503).json({ error: 'The monthly check-in is being updated. Please try again later.' });
+    return res.status(500).json({ error: 'Could not save your check-in. Please try again.' });
+  }
 
-  // Records the consent the resident just gave on the consent screen before
-  // this submission (see Assessment.jsx's consentChecked gate) -- a real
-  // record of a real action, not a fabricated "agreed to terms" event.
-  // Best-effort: the assessment itself is already saved either way.
-  supabase.from('Consent_Record').insert([{ user_id, consent_type: 'assessment' }]).then(() => {});
+  // Records the consent the resident gave on the "Before you begin" screen.
+  supabase.from('Consent_Record').insert([{ user_id: userId, consent_type: 'assessment' }]).then(() => {});
 
-  // Alerts the resident's own barangay LGU account (if one exists) when a
-  // check-in raises a real safety concern -- real names, same as the rest of
-  // the LGU's resident-facing views (Manage Residents, etc.), since this IS
-  // the local government responsible for this specific named resident.
-  // A safety flag becomes a barangay risk alert and case right away; the
-  // barangay is notified with a link to the case (see server/riskCases.js).
-  if (safetyFlag) risk.raiseForResident(user_id);
+  // A "yes" to the safety question becomes a barangay safety follow-up right
+  // away (see server/riskCases.js). Scores alone never trigger this.
+  if (safetyFlag) risk.raiseForResident(userId);
 
-  res.status(201).json({
-    ...data[0],
-    sections: {
-      mood: { score: moodScore, band: moodBand },
-      anxiety: { score: anxietyScore, band: anxietyBand },
-      stress: { score: stressScore, band: stressBand },
-    },
-  });
+  res.status(201).json({ ...shapeAssessment(data[0]), next_available: nextMonthStart(period) });
 });
 
 const MOOD_LABELS = { 1: 'Low', 2: 'Down', 3: 'Okay', 4: 'Good', 5: 'Calm' };

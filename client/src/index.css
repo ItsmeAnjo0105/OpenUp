@@ -448,3 +448,8 @@ html.app-shell body {
   .ou-insight:hover, .ou-insight:focus-visible { transform: none; }
   .ou-insight:hover .ou-insight-icon, .ou-insight:focus-visible .ou-insight-icon { transform: none; }
 }
+
+/* Wellness check-in: one question at a time, gently sliding in. */
+@keyframes checkin-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.checkin-enter { animation: checkin-enter 0.28s ease-out both; }
+@media (prefers-reduced-motion: reduce) { .checkin-enter { animation: none; } }

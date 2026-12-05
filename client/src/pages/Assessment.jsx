@@ -1,458 +1,573 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import {
+  IconClock, IconListNumbers, IconCategory, IconCalendarWeek, IconShieldLock, IconInfoCircle,
+  IconArrowLeft, IconArrowRight, IconCheck, IconPencil, IconLoader2, IconArrowDownRight,
+  IconArrowUpRight, IconMinus, IconHeartHandshake, IconPhone, IconSparkles, IconChevronRight,
+  IconChartLine, IconAlertTriangle, IconBook2, IconMoodSmile, IconCircleCheck,
+} from '@tabler/icons-react';
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from 'recharts';
 import Layout from '../components/Layout';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
+import {
+  DASS_INSTRUCTIONS, SCALE, ITEMS, SECTIONS, SAFETY_QUESTION, MAX_SCORE, SEVERITY, CUTOFFS,
+  explain, RECOMMENDATIONS, fmtMonth, fmtShortMonth,
+} from '../utils/dass21';
 
-const SCALE = [
-  { value: 0, label: 'Never / Not at all' },
-  { value: 1, label: 'Sometimes' },
-  { value: 2, label: 'Often' },
-  { value: 3, label: 'Almost always' },
+// Monthly Mental Wellness Check-In, based on the DASS-21 (21 original items,
+// original 0-3 scale, past-week reference period, official x2 scoring and
+// per-scale cut-offs -- scored on the server). One check-in per month; every
+// month is kept. A separate, unscored safety question follows the 21 items.
+
+// One flat list: the three sections in order, then the safety question.
+const STEPS = [
+  ...SECTIONS.flatMap((s, si) => s.items.map((n, i) => ({ kind: 'item', n, key: `q${n}`, section: s, sectionIndex: si, inSection: i }))),
+  { kind: 'safety', key: 'safety' },
 ];
+const ITEM_COUNT = 21;
+const fmtDay = (ymd) => new Date(`${ymd}T12:00:00+08:00`).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' });
+const fmtDate = (iso) => new Date(iso).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' });
 
-const SECTIONS = [
-  {
-    key: 'mood',
-    title: 'Mood',
-    items: [
-      { key: 'A1', text: 'I felt down, discouraged, or hopeless about things.' },
-      { key: 'A2', text: 'I lost interest or joy in things I used to enjoy.' },
-      { key: 'A3', text: 'I felt tired or low on energy, even after resting.' },
-      { key: 'A4', text: 'I found it hard to feel motivated to start or finish tasks.' },
-      { key: 'A5', text: "I felt like I wasn't good enough or was letting people down." },
-    ],
-  },
-  {
-    key: 'anxiety',
-    title: 'Anxiety',
-    items: [
-      { key: 'B1', text: 'I felt nervous, on edge, or unable to relax.' },
-      { key: 'B2', text: "My mind kept racing with worries I couldn't switch off." },
-      { key: 'B3', text: 'I noticed physical tension — tight chest, fast heartbeat, or shallow breathing.' },
-      { key: 'B4', text: 'I avoided situations because they made me anxious.' },
-      { key: 'B5', text: "I felt a sense of dread about things that hadn't happened yet." },
-    ],
-  },
-  {
-    key: 'stress',
-    title: 'Stress & Coping',
-    items: [
-      { key: 'C1', text: 'I felt overwhelmed by my responsibilities.' },
-      { key: 'C2', text: 'Small problems felt bigger than they should.' },
-      { key: 'C3', text: 'I found it hard to switch off or take a break.' },
-      { key: 'C4', text: 'I felt irritable or quick to react to others.' },
-      { key: 'C5', text: 'I struggled to sleep well or my sleep pattern felt off.' },
-    ],
-  },
-];
+async function api(path, opts = {}) {
+  const res = await fetch(`${API_URL}${path}`, { ...opts, headers: { ...authHeader(), ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || 'Something went wrong.'); e.status = res.status; e.data = data; throw e; }
+  return data;
+}
 
-const SAFETY_ITEM = {
-  key: 'D1',
-  text: "I've had thoughts of hurting myself or that life isn't worth living.",
-};
-
-// Flattened into one ordered list so the form can show one card at a time,
-// with each question still tagged by its section for the small label above it.
-const ALL_ITEMS = [
-  ...SECTIONS.flatMap((s) => s.items.map((i) => ({ ...i, section: s.title }))),
-  { ...SAFETY_ITEM, section: 'One last question' },
-];
-
-const BAND_COPY = {
-  low: {
-    label: 'Feeling steady',
-    explanation: 'Overall, this area seems steady for you right now.',
-    primaryAction: { label: 'View in mood tracker', to: '/mood-tracker' },
-  },
-  moderate: {
-    label: 'Some strain showing',
-    explanation: "There's some noticeable strain here — worth keeping an eye on. Small self-care steps can help, and support is here if it keeps building up.",
-    primaryAction: { label: 'Get self-care ideas', to: '/voice-journal' },
-    secondaryAction: { label: 'Talk it through with the AI Companion', to: '/crisis-companion' },
-  },
-  elevated: {
-    label: "Carrying a lot right now",
-    explanation: "This has been weighing on you a lot lately.",
-    primaryAction: { label: 'Talk to AI Crisis Companion', to: '/crisis-companion' },
-    secondaryAction: { label: 'Book a counseling session', to: '/booking' },
-  },
-};
-
-const SECTION_LABELS = { mood: 'Mood', anxiety: 'Anxiety', stress: 'Stress & Coping' };
-const SECTION_MAX_SCORE = 15; // 5 items × 0-3 each
-const bandOf = (score) => (score >= 10 ? 'elevated' : score >= 5 ? 'moderate' : 'low');
-const BAND_PILL = { low: 'bg-emerald-50 text-emerald-800', moderate: 'bg-amber-50 text-amber-800', elevated: 'bg-rose-50 text-rose-800' };
-
-// The resident's own earlier results, newest first (GET /assessment/me).
-function PreviousResults() {
-  const [rows, setRows] = useState(null);
-  useEffect(() => {
-    fetch(`${API_URL}/assessment/me`, { headers: authHeader() })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((d) => setRows(Array.isArray(d) ? d : []))
-      .catch(() => setRows([]));
-  }, []);
-  if (!rows || rows.length === 0) return null;
+// ---------------------------------------------------------------------------
+// Small pieces
+// ---------------------------------------------------------------------------
+function Fact({ icon: Icon, children }) {
   return (
-    <div className="max-w-md mx-auto bg-brand-surface rounded-2xl shadow-sm p-6 mt-4">
-      <h2 className="font-display text-lg font-semibold">Your previous check-ins</h2>
-      <p className="text-xs text-brand-ink/50 mt-0.5">Only you can see this list. Scores are out of {SECTION_MAX_SCORE}.</p>
-      <ul className="mt-3 divide-y divide-brand-ink/10">
-        {rows.map((r) => (
-          <li key={r.result_id} className="py-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-sm font-medium">{new Date(r.created_at).toLocaleDateString('en-PH', { dateStyle: 'medium' })}</p>
-              <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full ${BAND_PILL[r.overall_band] || BAND_PILL.low}`}>
-                {BAND_COPY[r.overall_band]?.label || r.overall_band}
-              </span>
-            </div>
-            <p className="text-xs text-brand-ink/60 mt-1">
-              {[['Mood', r.mood_score], ['Anxiety', r.anxiety_score], ['Stress', r.stress_score]]
-                .map(([label, score]) => `${label} ${score} (${bandOf(score)})`).join(' · ')}
-            </p>
-          </li>
-        ))}
-      </ul>
+    <div className="flex items-center gap-2.5 rounded-xl bg-brand-bg/70 px-3 py-2.5 text-sm text-brand-ink/75">
+      <Icon size={17} className="text-brand-primary shrink-0" /> <span>{children}</span>
     </div>
   );
 }
 
-function Assessment() {
-  const [step, setStep] = useState('intro'); // intro | consent | form | results
-  const [consentChecked, setConsentChecked] = useState(false);
-  const [qIndex, setQIndex] = useState(0);
-  const [answers, setAnswers] = useState({});
-  const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState(null);
-  const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
+function SeverityPill({ severity }) {
+  const s = SEVERITY[severity] || SEVERITY.normal;
+  return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${s.tone}`}>{s.label}</span>;
+}
 
-  if (!user) return null;
+function Change({ now, before, label }) {
+  if (before == null) return null;
+  const d = now - before;
+  if (d === 0) return <span className="inline-flex items-center gap-1 text-xs text-brand-ink/55"><IconMinus size={13} /> Same as {label}</span>;
+  return d < 0
+    ? <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700"><IconArrowDownRight size={14} /> {Math.abs(d)} lower than {label}</span>
+    : <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700"><IconArrowUpRight size={14} /> {d} higher than {label}</span>;
+}
 
-  const handleSubmit = async () => {
-    setSubmitting(true);
-    try {
-      const res = await fetch(`${API_URL}/assessment`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.user_id, answers }),
-      });
-      const data = await res.json();
-      setResult(data);
-      setStep('results');
-    } catch {
-      setSubmitting(false);
-    }
-  };
+// Score bar with the official severity bands drawn underneath.
+function ScoreBar({ scale, score, severity }) {
+  const pct = Math.min(100, (score / MAX_SCORE) * 100);
+  return (
+    <div>
+      <div className="relative h-2.5 rounded-full bg-brand-ink/10 overflow-hidden" role="img" aria-label={`${score} out of ${MAX_SCORE}, ${SEVERITY[severity]?.label}`}>
+        <div className="h-full rounded-full transition-[width] duration-700" style={{ width: `${pct}%`, background: SEVERITY[severity]?.bar }} />
+      </div>
+      <div className="mt-1 flex h-1.5 overflow-hidden rounded-full" aria-hidden="true">
+        {CUTOFFS[scale].map(([sev, lo, hi]) => (
+          <span key={sev} className="h-full opacity-35" style={{ width: `${((hi - lo + 1) / (MAX_SCORE + 1)) * 100}%`, background: SEVERITY[sev].bar }} title={`${SEVERITY[sev].label}: ${lo}–${hi}`} />
+        ))}
+      </div>
+    </div>
+  );
+}
 
-  if (step === 'intro') {
-    return (
-      <Layout>
-        <div className="max-w-md mx-auto bg-brand-surface rounded-2xl shadow-sm p-8">
-          <h1 className="font-display text-2xl font-semibold mb-1">OpenUp Quick Wellness Check</h1>
-          <p className="text-brand-ink/60 text-sm mb-6">A short self-reflection tool — not a diagnostic instrument.</p>
-
-          <p className="text-sm text-brand-ink/80 mb-6">
-            This quick check-in helps us understand how you've been feeling lately. It takes about
-            2 minutes and isn't a diagnosis — just a way to reflect and, if helpful, connect you
-            with the right support.
-          </p>
-
-          <p className="text-sm text-brand-ink/60 mb-6">
-            Answer based on how you've felt over the past 2 weeks. For each statement, choose how
-            much it applied to you.
-          </p>
-
-          <p className="text-xs text-brand-ink/40 mb-6">
-            The Mood, Anxiety, and Stress domains below are informed by well-established screening
-            concepts catalogued on{' '}
-            <a
-              href="https://psychology-tools.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline hover:text-brand-ink/60"
-            >
-              psychology-tools.com
-            </a>
-            . This check-in is an original, OpenUp-authored reflection tool -- not a reproduction of
-            any single published instrument -- and is not a substitute for a formal clinical assessment.
-          </p>
-
-          <button
-            onClick={() => setStep('consent')}
-            className="w-full bg-brand-primary text-white py-2.5 rounded-full font-medium hover:bg-brand-primary-dark transition-colors"
-          >
-            Start check-in
-          </button>
-        </div>
-        <PreviousResults />
-      </Layout>
-    );
-  }
-
-  if (step === 'consent') {
-    return (
-      <Layout>
-        <div className="max-w-md mx-auto bg-brand-surface rounded-2xl shadow-sm p-8">
-          <h1 className="font-display text-xl font-semibold mb-1">Before you begin</h1>
-          <p className="text-brand-ink/60 text-sm mb-5">Please read this before starting your check-in.</p>
-
-          <div className="space-y-4 text-sm text-brand-ink/80 mb-6">
-            <div>
-              <p className="font-medium text-brand-ink">How your answers are used</p>
-              <p className="text-brand-ink/60">
-                Your answers are used only to score this check-in and, if a score suggests it, to
-                gently point you toward the AI Crisis Companion or booking a counseling session.
-                They are not used for research, insurance, or anything outside OpenUp.
-              </p>
-            </div>
-            <div>
-              <p className="font-medium text-brand-ink">Who can see your answers</p>
-              <p className="text-brand-ink/60">
-                You. Psychologists you've booked can see your results only if you turn on
-                "Share my wellness data with my psychologists" in{' '}
-                <Link to="/privacy-settings" className="underline">Privacy Settings</Link>. No admin,
-                barangay (LGU) account, or other psychologist can view your answers.
-              </p>
-            </div>
-            <div>
-              <p className="font-medium text-brand-ink">Voluntary, always</p>
-              <p className="text-brand-ink/60">
-                You can stop or leave this check-in at any point without submitting anything, and
-                retaking it never affects your access to any other part of OpenUp.
-              </p>
-            </div>
-            <div>
-              <p className="font-medium text-brand-ink">What this isn't</p>
-              <p className="text-brand-ink/60">
-                OpenUp is a student capstone project, not a licensed medical record system, and this
-                check-in isn't reviewed by a clinician in real time. If you're in crisis or need
-                immediate help, please contact a local emergency line or crisis hotline directly.
-              </p>
-            </div>
-          </div>
-
-          <label className="flex items-start gap-2.5 mb-5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={consentChecked}
-              onChange={(e) => setConsentChecked(e.target.checked)}
-              className="mt-0.5 w-4 h-4 accent-brand-primary shrink-0"
-            />
-            <span className="text-sm text-brand-ink/80">
-              I've read this and agree to continue.
-            </span>
-          </label>
-
-          <div className="flex gap-2">
-            <button
-              onClick={() => setStep('intro')}
-              className="flex-1 border border-brand-ink/15 text-brand-ink py-2.5 rounded-full font-medium hover:bg-brand-ink/5 transition-colors"
-            >
-              Back
-            </button>
-            <button
-              onClick={() => setStep('form')}
-              disabled={!consentChecked}
-              className="flex-1 bg-brand-primary text-white py-2.5 rounded-full font-medium hover:bg-brand-primary-dark transition-colors disabled:opacity-40"
-            >
-              Continue
-            </button>
-          </div>
-          <Link to="/dashboard" className="block text-center text-xs text-brand-ink/40 mt-4 hover:text-brand-ink/60">
-            Maybe later
-          </Link>
-        </div>
-      </Layout>
-    );
-  }
-
-  if (step === 'form') {
-    const item = ALL_ITEMS[qIndex];
-    const isLast = qIndex === ALL_ITEMS.length - 1;
-    const canAdvance = answers[item.key] !== undefined;
-
-    const goBack = () => {
-      if (qIndex === 0) { setStep('consent'); return; }
-      setQIndex(qIndex - 1);
-    };
-
-    const goNext = () => {
-      if (isLast) {
-        confirmAction({
-          title: 'Submit Assessment',
-          message: 'Your answers will be scored and saved to your records. You can take the assessment again later.',
-          question: 'Are you sure you want to submit your answers?',
-          cancelLabel: 'Review Answers', confirmLabel: 'Yes, Submit', tone: 'neutral',
-          onConfirm: handleSubmit,
-        });
-        return;
-      }
-      setQIndex(qIndex + 1);
-    };
-
-    return (
-      <Layout>
-        <div className="max-w-md mx-auto">
-          <div className="flex items-center justify-between mb-2 text-xs text-brand-ink/50 font-medium">
-            <span>{item.section}</span>
-            <span>Question {qIndex + 1} of {ALL_ITEMS.length}</span>
-          </div>
-          <div className="h-1.5 bg-brand-ink/10 rounded-full mb-6 overflow-hidden">
-            <div
-              className="h-full bg-brand-primary rounded-full transition-all duration-300"
-              style={{ width: `${((qIndex + 1) / ALL_ITEMS.length) * 100}%` }}
-            />
-          </div>
-
-          <div className={`bg-brand-surface rounded-2xl shadow-sm p-6 ${isLast ? 'border-2 border-brand-primary/20' : ''}`}>
-            <p className="text-base text-brand-ink/90 mb-5 min-h-18">{item.text}</p>
-            <div className="grid grid-cols-2 gap-2">
-              {SCALE.map((s) => (
-                <button
-                  key={s.value}
-                  onClick={() => setAnswers({ ...answers, [item.key]: s.value })}
-                  className={`text-xs font-medium px-3 py-3 rounded-lg border transition-colors ${
-                    answers[item.key] === s.value
-                      ? 'bg-brand-primary text-white border-brand-primary'
-                      : 'border-brand-ink/15 text-brand-ink/70 hover:bg-brand-ink/5'
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex gap-2 mt-6">
-            <button
-              onClick={goBack}
-              className="flex-1 border border-brand-ink/15 text-brand-ink py-2.5 rounded-full font-medium hover:bg-brand-ink/5 transition-colors"
-            >
-              Back
-            </button>
-            <button
-              onClick={goNext}
-              disabled={!canAdvance || submitting}
-              className="flex-1 bg-brand-primary text-white py-2.5 rounded-full font-medium hover:bg-brand-primary-dark transition-colors disabled:opacity-40"
-            >
-              {isLast ? (submitting ? 'Saving...' : 'See my results') : 'Next'}
-            </button>
-          </div>
-        </div>
-      </Layout>
-    );
-  }
-
-  // step === 'results' — a safety_flag always forces the "elevated" card+actions
-  // (Crisis Companion, booking) below regardless of section scores, since that's
-  // the one place those actions live now -- no separate duplicate banner.
-  const bandCopy = BAND_COPY[result.safety_flag ? 'elevated' : result.overall_band] || BAND_COPY.low;
+// ---------------------------------------------------------------------------
+// Result view (a new check-in or one from history)
+// ---------------------------------------------------------------------------
+function ResultView({ result, previous, onBack, justSubmitted }) {
+  const prevLabel = previous ? fmtShortMonth(previous.period_month) : null;
+  const worst = Math.max(...SECTIONS.map((s) => SEVERITY[result[s.key].severity].rank));
+  const needsSupport = worst >= 3;
+  const focus = SECTIONS.filter((s) => SEVERITY[result[s.key].severity].rank >= 1);
 
   return (
-    <Layout>
-      <div className="max-w-md mx-auto text-center space-y-4">
-        <div className="w-16 h-16 mx-auto rounded-full bg-brand-primary/10 flex items-center justify-center text-3xl">
-          💚
-        </div>
-        <h1 className="font-display text-2xl font-semibold">Thank you for checking in</h1>
-        <p className="text-brand-ink/60 text-sm">
-          Your responses have been saved. It's not a diagnosis. Your psychologist can see this
-          history only if you share your wellness data with them in Privacy Settings; no one else can.
-        </p>
+    <div className="max-w-3xl mx-auto space-y-5">
+      <button type="button" onClick={onBack} className="interactive-nav inline-flex items-center gap-1.5 text-sm text-brand-ink/60"><IconArrowLeft size={15} /> Back to Wellness Check-In</button>
 
-        <div className="bg-brand-primary/10 rounded-2xl p-5 text-left flex items-center justify-between">
+      <div className="bg-brand-surface rounded-2xl shadow-sm p-6 sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="text-brand-primary text-sm font-medium">Today's check-in</p>
-            <p className="font-display text-xl font-semibold">
-              {result.safety_flag ? "Let's get you support" : bandCopy.label}
-            </p>
-            <p className="text-brand-ink/60 text-xs mt-1">
-              {result.safety_flag
-                ? "You indicated having thoughts of hurting yourself, or that life isn't worth living. You don't have to go through this alone."
-                : bandCopy.explanation}
-            </p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-brand-primary">{justSubmitted ? 'Thank you for checking in' : 'Monthly check-in'}</p>
+            <h1 className="font-display text-2xl font-semibold mt-1">{fmtMonth(result.period_month)}</h1>
+            <p className="text-sm text-brand-ink/55">Completed {fmtDate(result.created_at)} · about the 7 days before</p>
           </div>
-          <span className="text-2xl">📈</span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-bg px-3 py-1.5 text-xs text-brand-ink/60"><IconShieldLock size={14} /> Only you can see this</span>
         </div>
+        <p className="mt-4 rounded-xl bg-brand-bg/70 px-4 py-3 text-xs text-brand-ink/65 flex gap-2">
+          <IconInfoCircle size={16} className="shrink-0 text-brand-ink/45" />
+          These results come from the DASS-21, a screening and self-reflection tool. They describe how the past week felt — they are not a diagnosis.
+        </p>
+      </div>
 
-        <div className="bg-brand-surface rounded-2xl shadow-sm p-5 text-left space-y-4">
-          {Object.entries(result.sections || {}).map(([key, section]) => {
-            const percent = Math.round((section.score / SECTION_MAX_SCORE) * 100);
+      {result.safety_flag && (
+        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-5 sm:p-6">
+          <p className="font-semibold text-rose-900 flex items-center gap-2"><IconHeartHandshake size={19} /> You don’t have to go through this alone</p>
+          <p className="text-sm text-rose-900/80 mt-1.5">You mentioned thoughts of hurting yourself or that life isn’t worth living. Please reach out now — talking to someone can help.</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <a href="tel:1553" className="interactive inline-flex items-center gap-1.5 rounded-full bg-rose-700 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-800"><IconPhone size={15} /> Call NCMH 1553 (free, 24/7)</a>
+            <Link to="/crisis-companion" className="interactive inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-sm font-medium text-rose-800 ring-1 ring-rose-200">Talk to the AI Crisis Companion</Link>
+            <Link to="/booking" className="interactive inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-sm font-medium text-rose-800 ring-1 ring-rose-200">Book a psychologist</Link>
+          </div>
+          <p className="text-xs text-rose-900/60 mt-3">In immediate danger? Call 911. Your barangay health office has also been asked to check on you; they cannot see your answers or scores.</p>
+        </div>
+      )}
+
+      <div className="grid gap-4 md:grid-cols-3">
+        {SECTIONS.map((s) => {
+          const r = result[s.key];
+          return (
+            <div key={s.key} className="bg-brand-surface rounded-2xl shadow-sm p-5 flex flex-col">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-medium flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ background: s.color }} />{s.full}</p>
+              </div>
+              <div className="mt-3 flex items-end gap-2">
+                <p className="font-display text-3xl font-semibold tabular-nums leading-none">{r.score}</p>
+                <p className="text-sm text-brand-ink/45 pb-0.5">/ {MAX_SCORE}</p>
+                <span className="ml-auto"><SeverityPill severity={r.severity} /></span>
+              </div>
+              <div className="mt-3"><ScoreBar scale={s.key} score={r.score} severity={r.severity} /></div>
+              <p className="mt-3 text-sm text-brand-ink/70 flex-1">{explain(s.key, r.severity)}</p>
+              <div className="mt-3"><Change now={r.score} before={previous?.[s.key]?.score} label={prevLabel} /></div>
+            </div>
+          );
+        })}
+      </div>
+
+      {needsSupport && !result.safety_flag && (
+        <div className="rounded-2xl bg-brand-primary/10 p-5 sm:p-6">
+          <p className="font-semibold text-brand-primary flex items-center gap-2"><IconHeartHandshake size={19} /> Extra support may help</p>
+          <p className="text-sm text-brand-ink/75 mt-1.5">Part of this past week looks like it has been hard. That’s nothing to be ashamed of — a psychologist can help you work through it. You can ask a question anonymously first, with no booking needed.</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Link to="/booking" className="interactive inline-flex items-center gap-1.5 rounded-full bg-brand-primary px-4 py-2 text-sm font-semibold text-white hover:bg-brand-primary-dark">Find a psychologist <IconChevronRight size={15} /></Link>
+            <Link to="/resources/r/knowing-when-to-seek-support" className="interactive inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-sm font-medium text-brand-primary">When extra support may help</Link>
+          </div>
+          <p className="text-xs text-brand-ink/50 mt-3">If you ever feel unsafe, call NCMH 1553 (free, 24/7) or 911.</p>
+        </div>
+      )}
+
+      <div className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
+        <p className="font-medium flex items-center gap-2"><IconSparkles size={18} className="text-brand-primary" /> {focus.length ? 'Suggested for you' : 'Keep up what’s working'}</p>
+        <p className="text-sm text-brand-ink/60 mt-1">
+          {focus.length ? 'Small, practical steps based on this check-in. Try whichever feels right.' : 'Your answers were within the usual range in all three areas. These can help you stay steady.'}
+        </p>
+        <div className="mt-4 grid gap-4 md:grid-cols-3">
+          {(focus.length ? focus : SECTIONS).map((s) => {
+            const rec = RECOMMENDATIONS[s.key];
             return (
-              <div key={key}>
-                <div className="flex items-center justify-between mb-1.5">
-                  <p className="text-sm font-medium">{SECTION_LABELS[key] || key}</p>
-                  <p className="text-xs text-brand-ink/50 tabular-nums">{percent}%</p>
+              <div key={s.key} className="rounded-xl border border-brand-ink/10 p-4">
+                <p className="text-sm font-semibold">{rec.title}</p>
+                <ul className="mt-2 space-y-1 text-xs text-brand-ink/65 list-disc pl-4">{rec.tips.map((t) => <li key={t}>{t}</li>)}</ul>
+                <div className="mt-3 space-y-1.5">
+                  {rec.links.map((l) => (
+                    <Link key={l.to} to={l.to} className="flex items-center gap-1.5 text-xs font-medium text-brand-primary hover:underline"><IconBook2 size={13} /> {l.label}</Link>
+                  ))}
                 </div>
-                <div className="h-2 bg-brand-ink/10 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-brand-primary rounded-full transition-all duration-500"
-                    style={{ width: `${percent}%` }}
-                  />
-                </div>
-                <p className="text-xs text-brand-ink/50 mt-1.5">{BAND_COPY[section.band]?.explanation}</p>
               </div>
             );
           })}
         </div>
+        <Link to="/resources" className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-brand-primary hover:underline">Explore all resources <IconChevronRight size={15} /></Link>
+      </div>
+    </div>
+  );
+}
 
-        <div className="space-y-2">
-          <Link
-            to={bandCopy.primaryAction.to}
-            className="block w-full bg-brand-ink text-white py-2.5 rounded-full font-medium hover:opacity-90 transition-opacity"
-          >
-            {bandCopy.primaryAction.label}
-          </Link>
-          {bandCopy.secondaryAction && (
-            <Link
-              to={bandCopy.secondaryAction.to}
-              className="block w-full border border-brand-ink/15 text-brand-ink py-2.5 rounded-full font-medium hover:bg-brand-ink/5 transition-colors"
-            >
-              {bandCopy.secondaryAction.label}
-            </Link>
-          )}
-          <Link
-            to="/dashboard"
-            className="block w-full border border-brand-ink/15 text-brand-ink py-2.5 rounded-full font-medium hover:bg-brand-ink/5 transition-colors"
-          >
-            Back to dashboard
-          </Link>
-        </div>
+// ---------------------------------------------------------------------------
+// History: trend chart + list
+// ---------------------------------------------------------------------------
+function History({ monthly, legacy, onOpen }) {
+  const chart = useMemo(() => [...monthly].reverse().map((r) => ({
+    month: fmtShortMonth(r.period_month),
+    Depression: r.depression.score, Anxiety: r.anxiety.score, Stress: r.stress.score,
+  })), [monthly]);
 
-        <div className="text-left">
-          <p className="text-xs uppercase tracking-wide text-brand-ink/40 font-medium mb-2">What happens next</p>
-          <div className="bg-brand-surface rounded-2xl shadow-sm divide-y divide-brand-ink/10">
-            <div className="p-4 flex gap-3">
-              <span>✏️</span>
-              <div>
-                <p className="text-sm font-medium">Saved to your history</p>
-                <p className="text-xs text-brand-ink/50">Tracked alongside daily mood logs</p>
+  return (
+    <div className="space-y-5">
+      <div className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
+        <p className="font-medium flex items-center gap-2"><IconChartLine size={18} className="text-brand-primary" /> Your monthly trend</p>
+        <p className="text-xs text-brand-ink/50 mt-0.5">Scores 0–42 per area. Lower means fewer difficulties that week.</p>
+        {monthly.length < 2 ? (
+          <p className="mt-4 rounded-xl bg-brand-bg/70 px-4 py-6 text-center text-sm text-brand-ink/55">
+            {monthly.length === 0 ? 'Your trend will appear here after your monthly check-ins.' : 'Your trend appears after your second monthly check-in.'}
+          </p>
+        ) : (
+          <div className="mt-4 h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={chart} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
+                <CartesianGrid stroke="rgba(28,36,32,0.08)" vertical={false} />
+                <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'rgba(28,36,32,0.55)' }} axisLine={false} tickLine={false} />
+                <YAxis domain={[0, MAX_SCORE]} ticks={[0, 14, 28, 42]} tick={{ fontSize: 11, fill: 'rgba(28,36,32,0.55)' }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={{ borderRadius: 12, border: '1px solid rgba(28,36,32,0.1)', fontSize: 12 }} />
+                <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
+                {SECTIONS.map((s) => <Line key={s.key} type="monotone" dataKey={s.key[0].toUpperCase() + s.key.slice(1)} stroke={s.color} strokeWidth={2} dot={{ r: 4 }} activeDot={{ r: 6 }} />)}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </div>
+
+      <div className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
+        <p className="font-medium">Previous check-ins</p>
+        <p className="text-xs text-brand-ink/50 mt-0.5">Only you can see this list.</p>
+        {monthly.length === 0 && legacy.length === 0 && <p className="mt-4 text-sm text-brand-ink/55">No check-ins yet.</p>}
+        <ul className="mt-3 divide-y divide-brand-ink/10">
+          {monthly.map((r, i) => {
+            const prev = monthly[i + 1];
+            return (
+              <li key={r.result_id}>
+                <button type="button" onClick={() => onOpen(r)} className="interactive w-full py-3.5 text-left flex items-center gap-4 hover:bg-brand-bg/50 rounded-lg px-2 -mx-2">
+                  <div className="w-28 shrink-0">
+                    <p className="text-sm font-medium">{fmtMonth(r.period_month)}</p>
+                    <p className="text-[11px] text-brand-ink/45">{fmtDate(r.created_at)}</p>
+                  </div>
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                    {SECTIONS.map((s) => (
+                      <span key={s.key} className="flex items-center gap-1.5 text-xs text-brand-ink/70">
+                        <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
+                        {s.title} <b className="tabular-nums">{r[s.key].score}</b>
+                        <span className="text-brand-ink/45">· {SEVERITY[r[s.key].severity]?.label}</span>
+                        {prev && (r[s.key].score === prev[s.key].score ? <IconMinus size={12} className="text-brand-ink/40" aria-label="no change" />
+                          : r[s.key].score < prev[s.key].score ? <IconArrowDownRight size={13} className="text-emerald-600" aria-label="lower" /> : <IconArrowUpRight size={13} className="text-amber-600" aria-label="higher" />)}
+                      </span>
+                    ))}
+                  </div>
+                  <IconChevronRight size={16} className="text-brand-ink/30 shrink-0" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {legacy.length > 0 && (
+          <details className="mt-3 rounded-xl bg-brand-bg/60 px-4 py-3">
+            <summary className="cursor-pointer text-xs font-medium text-brand-ink/60">Earlier quick checks ({legacy.length}) — older version, scored 0–15, not comparable</summary>
+            <ul className="mt-2 space-y-1.5">
+              {legacy.map((r) => (
+                <li key={r.result_id} className="text-xs text-brand-ink/60">
+                  {fmtDate(r.created_at)} · Mood {r.legacy.mood.score} · Anxiety {r.legacy.anxiety.score} · Stress {r.legacy.stress.score}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+function Assessment() {
+  const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
+  const [data, setData] = useState(null); // GET /assessment/me
+  const [loadError, setLoadError] = useState('');
+  const [view, setView] = useState('home'); // home | consent | form | review | result
+  const [consent, setConsent] = useState(false);
+  const [idx, setIdx] = useState(0);
+  const [answers, setAnswers] = useState({});
+  const [fromReview, setFromReview] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [shown, setShown] = useState(null); // { result, justSubmitted }
+
+  const load = useCallback(() => {
+    api('/assessment/me').then((d) => { setData(d); setLoadError(''); }).catch((e) => setLoadError(e.message));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const monthly = useMemo(() => (data?.results || []).filter((r) => r.instrument === 'dass21'), [data]);
+  const legacy = useMemo(() => (data?.results || []).filter((r) => r.instrument !== 'dass21'), [data]);
+  const previousOf = (r) => monthly.find((m) => m.period_month < r.period_month) || null;
+
+  const step = STEPS[idx];
+  const answered = answers[step?.key] !== undefined;
+  const allAnswered = STEPS.every((s) => answers[s.key] !== undefined);
+
+  const choose = (value) => setAnswers((a) => ({ ...a, [step.key]: value }));
+  const next = () => {
+    if (!answered) return;
+    if (fromReview || idx === STEPS.length - 1) { setFromReview(false); setView('review'); return; }
+    setIdx(idx + 1);
+  };
+  const back = () => {
+    if (fromReview) { setFromReview(false); setView('review'); return; }
+    if (idx === 0) { setView('consent'); return; }
+    setIdx(idx - 1);
+  };
+
+  // Number keys 0-3 pick an answer; Enter goes next.
+  useEffect(() => {
+    if (view !== 'form') return undefined;
+    const onKey = (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (['0', '1', '2', '3'].includes(e.key)) setAnswers((a) => ({ ...a, [STEPS[idx].key]: Number(e.key) }));
+      if (e.key === 'Enter' && answers[STEPS[idx].key] !== undefined) {
+        if (fromReview || idx === STEPS.length - 1) { setFromReview(false); setView('review'); } else setIdx(idx + 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [view, idx, answers, fromReview]);
+
+  const submit = async () => {
+    setSubmitError('');
+    const payload = { user_id: user.user_id, answers: Object.fromEntries(STEPS.filter((s) => s.kind === 'item').map((s) => [s.key, answers[s.key]])), safety: answers.safety };
+    try {
+      const r = await api('/assessment', { method: 'POST', body: JSON.stringify(payload) });
+      setShown({ result: r, justSubmitted: true });
+      setView('result');
+      setAnswers({}); setIdx(0); setConsent(false);
+      load();
+    } catch (e) {
+      setSubmitError(e.message);
+      if (e.status === 409) load();
+      throw e; // keep the confirm dialog's error visible
+    }
+  };
+
+  if (!user) return null;
+
+  // ---- Result
+  if (view === 'result' && shown) {
+    return (
+      <Layout>
+        <ResultView result={shown.result} previous={previousOf(shown.result)} justSubmitted={shown.justSubmitted} onBack={() => { setShown(null); setView('home'); }} />
+      </Layout>
+    );
+  }
+
+  // ---- Consent
+  if (view === 'consent') {
+    return (
+      <Layout>
+        <div className="max-w-xl mx-auto bg-brand-surface rounded-2xl shadow-sm p-6 sm:p-8 checkin-enter">
+          <h1 className="font-display text-xl font-semibold">Before you begin</h1>
+          <p className="text-brand-ink/60 text-sm mt-1 mb-5">Please read this first.</p>
+          <div className="space-y-4 text-sm">
+            {[
+              ['How your answers are used', 'Your answers are scored to show how the past week felt in three areas and to suggest helpful resources. Only the three scores are saved — not your individual answers. Nothing is used for research, insurance or anything outside OpenUp.'],
+              ['Who can see your results', <>Only you. Psychologists you’ve booked can see your scores only if you turn on “Share my wellness data with my psychologists” in <Link to="/privacy-settings" className="underline">Privacy Settings</Link>. Barangay (LGU) staff and admins cannot see your answers or scores.</>],
+              ['The safety question', 'At the end there is one separate question about your safety. If you answer yes, your barangay health office is asked to check on you so you get help — they still won’t see your answers or scores.'],
+              ['Voluntary', 'You can stop at any time without saving anything. Skipping a month never affects your access to OpenUp.'],
+              ['Not a diagnosis', 'This is a screening and self-reflection tool, not a medical diagnosis, and no clinician reviews it in real time. If you need help now, call NCMH 1553 (free, 24/7) or 911.'],
+            ].map(([t, d]) => (
+              <div key={t} className="flex gap-3">
+                <IconCircleCheck size={18} className="text-brand-primary shrink-0 mt-0.5" />
+                <div><p className="font-medium text-brand-ink">{t}</p><p className="text-brand-ink/60 mt-0.5">{d}</p></div>
               </div>
-            </div>
-            <div className="p-4 flex gap-3">
-              <span>📅</span>
-              <div>
-                <p className="text-sm font-medium">Check in anytime</p>
-                <p className="text-xs text-brand-ink/50">Retake weekly or whenever you'd like</p>
-              </div>
-            </div>
-            <div className="p-4 flex gap-3">
-              <span>🔲</span>
-              <div>
-                <p className="text-sm font-medium">Gentle suggestions available</p>
-                <p className="text-xs text-brand-ink/50">Explore resources if you'd like support</p>
-              </div>
-            </div>
+            ))}
+          </div>
+          <label className="flex items-start gap-2.5 mt-6 cursor-pointer">
+            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 w-4 h-4 accent-[#2F5D50] shrink-0" />
+            <span className="text-sm text-brand-ink/80">I’ve read this and agree to continue.</span>
+          </label>
+          <div className="flex gap-2 mt-5">
+            <button onClick={() => setView('home')} className="flex-1 border border-brand-ink/15 py-2.5 rounded-full font-medium hover:bg-brand-ink/5">Back</button>
+            <button onClick={() => { setIdx(0); setView('form'); }} disabled={!consent} className="flex-1 bg-brand-primary text-white py-2.5 rounded-full font-medium hover:bg-brand-primary-dark disabled:opacity-40">Begin</button>
           </div>
         </div>
+      </Layout>
+    );
+  }
 
-        <div className="bg-brand-primary/10 rounded-2xl p-4 text-left">
-          <p className="text-sm text-brand-primary">
-            If your answers ever suggest you may be struggling, OpenUp will gently — never
-            alarmingly — suggest the AI Crisis Companion or a licensed counselor.
-          </p>
+  // ---- Questions
+  if (view === 'form') {
+    const itemNo = step.kind === 'item' ? idx + 1 : null;
+    const pct = (Object.keys(answers).filter((k) => k !== 'safety').length / ITEM_COUNT) * 100;
+    const firstOfSection = step.kind === 'item' && step.inSection === 0;
+    return (
+      <Layout>
+        <div className="max-w-2xl mx-auto">
+          <div className="flex items-center justify-between gap-3 text-xs font-medium text-brand-ink/55 mb-2">
+            <span className="inline-flex items-center gap-1.5">
+              {step.kind === 'item'
+                ? <><span className="h-2 w-2 rounded-full" style={{ background: step.section.color }} /> Section {step.sectionIndex + 1} of 3 · {step.section.full}</>
+                : <><IconHeartHandshake size={14} /> One more question</>}
+            </span>
+            <span className="tabular-nums">{itemNo ? `Question ${itemNo} of ${ITEM_COUNT}` : 'Safety check'}</span>
+          </div>
+          <div className="h-2 bg-brand-ink/10 rounded-full overflow-hidden" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+            <div className="h-full bg-brand-primary rounded-full transition-[width] duration-300" style={{ width: `${pct}%` }} />
+          </div>
+          <div className="mt-2 flex gap-1" aria-hidden="true">
+            {SECTIONS.map((s, i) => (
+              <span key={s.key} className={`flex-1 text-center text-[10px] uppercase tracking-wide ${step.kind === 'item' && step.sectionIndex === i ? 'font-semibold text-brand-ink/70' : 'text-brand-ink/35'}`}>{s.title}</span>
+            ))}
+          </div>
+
+          <div key={step.key} className="checkin-enter mt-5 bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-7">
+            {firstOfSection && (
+              <p className="mb-4 rounded-xl bg-brand-bg/70 px-3 py-2 text-xs text-brand-ink/60">{DASS_INSTRUCTIONS}</p>
+            )}
+            {step.kind === 'item' ? (
+              <>
+                <p className="text-xs font-medium text-brand-ink/45">Over the past week…</p>
+                <p className="mt-1.5 text-lg sm:text-xl font-medium leading-snug text-brand-ink min-h-14">{ITEMS[step.n]}</p>
+                <div role="radiogroup" aria-label="How much did this apply to you?" className="mt-5 grid gap-2">
+                  {SCALE.map((o) => {
+                    const on = answers[step.key] === o.value;
+                    return (
+                      <button
+                        key={o.value} type="button" role="radio" aria-checked={on} onClick={() => choose(o.value)}
+                        className={`interactive flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition ${on ? 'border-brand-primary bg-brand-primary/[0.07] ring-1 ring-brand-primary' : 'border-brand-ink/12 hover:border-brand-ink/25 hover:bg-brand-bg/50'}`}
+                      >
+                        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${on ? 'bg-brand-primary text-white' : 'bg-brand-bg text-brand-ink/60'}`}>{on ? <IconCheck size={16} /> : o.value}</span>
+                        <span className={`text-sm ${on ? 'text-brand-ink font-medium' : 'text-brand-ink/75'}`}>{o.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-xs font-medium text-brand-ink/45">This question is separate from the 21-item check-in and is not scored.</p>
+                <p className="mt-1.5 text-lg sm:text-xl font-medium leading-snug">{SAFETY_QUESTION.text}</p>
+                <div role="radiogroup" aria-label="Safety question" className="mt-5 grid grid-cols-2 gap-2">
+                  {SAFETY_QUESTION.options.map((o) => {
+                    const on = answers.safety === o.value;
+                    return (
+                      <button key={o.value} type="button" role="radio" aria-checked={on} onClick={() => choose(o.value)}
+                        className={`interactive rounded-xl border px-4 py-3 text-sm transition ${on ? 'border-brand-primary bg-brand-primary/[0.07] ring-1 ring-brand-primary font-medium' : 'border-brand-ink/12 text-brand-ink/75 hover:bg-brand-bg/50'}`}>
+                        {o.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-4 text-xs text-brand-ink/55">If you’re in danger right now, call 911 or NCMH 1553 (free, 24/7).</p>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 mt-5">
+            <button onClick={back} className="interactive inline-flex items-center justify-center gap-1.5 flex-1 sm:flex-none sm:px-6 border border-brand-ink/15 py-2.5 rounded-full font-medium hover:bg-brand-ink/5"><IconArrowLeft size={16} /> {fromReview ? 'Review' : 'Previous'}</button>
+            <span className="hidden sm:block flex-1 text-center text-xs text-brand-ink/40">{answered ? 'Press Enter to continue' : 'Choose an answer to continue'}</span>
+            <button onClick={next} disabled={!answered} className="interactive inline-flex items-center justify-center gap-1.5 flex-1 sm:flex-none sm:px-6 bg-brand-primary text-white py-2.5 rounded-full font-medium hover:bg-brand-primary-dark disabled:opacity-40">
+              {fromReview ? 'Back to review' : idx === STEPS.length - 1 ? 'Review answers' : 'Next'} <IconArrowRight size={16} />
+            </button>
+          </div>
         </div>
+      </Layout>
+    );
+  }
+
+  // ---- Review
+  if (view === 'review') {
+    const jump = (i) => { setIdx(i); setFromReview(true); setView('form'); };
+    return (
+      <Layout>
+        <div className="max-w-2xl mx-auto checkin-enter">
+          <h1 className="font-display text-2xl font-semibold">Review your answers</h1>
+          <p className="text-sm text-brand-ink/60 mt-1 mb-5">Check everything looks right. Tap any answer to change it.</p>
+          {SECTIONS.map((s) => (
+            <div key={s.key} className="bg-brand-surface rounded-2xl shadow-sm p-4 sm:p-5 mb-4">
+              <p className="font-medium flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ background: s.color }} /> {s.full}</p>
+              <ul className="mt-2 divide-y divide-brand-ink/[0.06]">
+                {s.items.map((n) => {
+                  const i = STEPS.findIndex((x) => x.key === `q${n}`);
+                  return (
+                    <li key={n}>
+                      <button type="button" onClick={() => jump(i)} className="interactive w-full flex items-start gap-3 py-2.5 text-left group">
+                        <span className="flex-1 text-sm text-brand-ink/75">{ITEMS[n]}</span>
+                        <span className="text-xs font-medium text-brand-primary whitespace-nowrap">{SCALE[answers[`q${n}`]]?.short ?? '—'}</span>
+                        <IconPencil size={14} className="text-brand-ink/30 group-hover:text-brand-primary shrink-0 mt-0.5" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+          <div className="bg-brand-surface rounded-2xl shadow-sm p-4 sm:p-5 mb-4">
+            <button type="button" onClick={() => jump(STEPS.length - 1)} className="interactive w-full flex items-start gap-3 text-left group">
+              <span className="flex-1 text-sm text-brand-ink/75">{SAFETY_QUESTION.text}</span>
+              <span className="text-xs font-medium text-brand-primary whitespace-nowrap">{SAFETY_QUESTION.options.find((o) => o.value === answers.safety)?.label ?? '—'}</span>
+              <IconPencil size={14} className="text-brand-ink/30 group-hover:text-brand-primary shrink-0 mt-0.5" />
+            </button>
+          </div>
+          {submitError && <p role="alert" className="mb-3 rounded-xl bg-red-50 px-4 py-2.5 text-sm text-red-700">{submitError}</p>}
+          <div className="flex gap-2">
+            <button onClick={() => jump(STEPS.length - 1)} className="flex-1 sm:flex-none sm:px-6 border border-brand-ink/15 py-2.5 rounded-full font-medium hover:bg-brand-ink/5">Previous</button>
+            <button
+              disabled={!allAnswered}
+              onClick={() => confirmAction({
+                title: 'Submit Check-In',
+                message: `Your ${fmtMonth(data?.this_month?.period || '')} check-in will be scored and saved. You can take the next one from ${data?.this_month?.next_available ? fmtDay(data.this_month.next_available) : 'next month'}.`,
+                question: 'Are you ready to see your results?',
+                cancelLabel: 'Keep Reviewing', confirmLabel: 'Yes, Submit', tone: 'neutral',
+                onConfirm: submit,
+              })}
+              className="flex-1 bg-brand-primary text-white py-2.5 rounded-full font-semibold hover:bg-brand-primary-dark disabled:opacity-40"
+            >
+              Submit & see my results
+            </button>
+          </div>
+        </div>
+      </Layout>
+    );
+  }
+
+  // ---- Home
+  const tm = data?.this_month;
+  const current = tm?.completed ? monthly.find((r) => r.result_id === tm.result_id) : null;
+  return (
+    <Layout>
+      <div className="max-w-3xl mx-auto space-y-5">
+        <div className="bg-brand-surface rounded-2xl shadow-sm p-6 sm:p-8">
+          <div className="flex items-start gap-4">
+            <span className="hidden sm:flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand-primary/10 text-brand-primary"><IconMoodSmile size={24} /></span>
+            <div>
+              <h1 className="font-display text-2xl font-semibold">OpenUp Monthly Mental Wellness Check-In</h1>
+              <p className="text-sm text-brand-ink/70 mt-2 leading-relaxed">
+                Taking care of your mental well-being starts with understanding how you feel. This short assessment helps you reflect on your emotional well-being, anxiety, and stress levels. Your answers will help you understand your current well-being and discover helpful resources and support.
+              </p>
+            </div>
+          </div>
+          <div className="mt-5 grid gap-2 sm:grid-cols-2">
+            <Fact icon={IconClock}>About 5–10 minutes</Fact>
+            <Fact icon={IconListNumbers}>21 short statements</Fact>
+            <Fact icon={IconCategory}>3 areas: mood, anxiety and stress</Fact>
+            <Fact icon={IconCalendarWeek}>Answer about the past 7 days</Fact>
+          </div>
+          <div className="mt-4 grid gap-2 sm:grid-cols-2 text-xs text-brand-ink/60">
+            <p className="flex gap-2 rounded-xl border border-brand-ink/10 px-3 py-2.5"><IconInfoCircle size={16} className="shrink-0 text-brand-ink/40" /> A screening and self-reflection tool based on the DASS-21 — not a medical diagnosis.</p>
+            <p className="flex gap-2 rounded-xl border border-brand-ink/10 px-3 py-2.5"><IconShieldLock size={16} className="shrink-0 text-brand-ink/40" /> Private and confidential. Only you can see your results unless you choose to share them with your psychologist.</p>
+          </div>
+
+          {loadError ? (
+            <div className="mt-6 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2"><IconAlertTriangle size={16} /> {loadError}</span>
+              <button onClick={load} className="font-medium underline">Try again</button>
+            </div>
+          ) : !data ? (
+            <div className="mt-6 flex items-center justify-center gap-2 py-3 text-sm text-brand-ink/50"><IconLoader2 size={16} className="animate-spin" /> Loading…</div>
+          ) : data.available === false ? (
+            <p className="mt-6 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-800">The monthly check-in is being updated. Please check back soon.</p>
+          ) : tm?.completed ? (
+            <div className="mt-6 rounded-2xl bg-brand-primary/10 p-4 sm:flex sm:items-center sm:justify-between gap-4">
+              <div>
+                <p className="font-medium text-brand-primary flex items-center gap-2"><IconCircleCheck size={18} /> {fmtMonth(tm.period)} check-in completed</p>
+                <p className="text-sm text-brand-ink/65 mt-0.5">Your next check-in opens on {fmtDay(tm.next_available)}.</p>
+              </div>
+              {current && <button onClick={() => { setShown({ result: current, justSubmitted: false }); setView('result'); }} className="mt-3 sm:mt-0 shrink-0 inline-flex items-center gap-1.5 rounded-full bg-brand-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-primary-dark">View my results <IconChevronRight size={15} /></button>}
+            </div>
+          ) : (
+            <button onClick={() => setView('consent')} className="interactive mt-6 w-full inline-flex items-center justify-center gap-2 bg-brand-primary text-white py-3.5 rounded-full text-base font-semibold hover:bg-brand-primary-dark shadow-lg shadow-brand-primary/20">
+              Start {fmtMonth(tm.period)} Check-In <IconArrowRight size={18} />
+            </button>
+          )}
+        </div>
+
+        {data && <History monthly={monthly} legacy={legacy} onOpen={(r) => { setShown({ result: r, justSubmitted: false }); setView('result'); }} />}
+
+        <p className="text-[11px] text-brand-ink/40 text-center px-4">
+          Questions from the DASS-21 (Lovibond &amp; Lovibond, 1995), a public-domain screening questionnaire. Scoring follows the official manual.
+        </p>
       </div>
     </Layout>
   );

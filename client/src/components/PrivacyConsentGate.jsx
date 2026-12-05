@@ -17,7 +17,7 @@ const CONSENT_ROLES = ['resident', 'psychologist', 'lgu'];
 // Pages anyone can open without consent.
 // Privacy Settings stays open so someone who declined or withdrew consent can
 // still request a copy or deletion of their data.
-const PUBLIC_PATHS = ['/', '/login', '/signup', '/privacy-policy', '/privacy-settings'];
+const PUBLIC_PATHS = ['/', '/login', '/signup', '/privacy-policy', '/terms', '/privacy-settings'];
 
 const SECTION_ICON = { privacy: IconLock, purpose: IconFileCheck, limits: IconAlertTriangle, rights: IconUserCheck };
 const ROLE_ICON = { resident: IconUser, psychologist: IconStethoscope, lgu: IconBuildingCommunity };

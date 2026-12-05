@@ -5984,6 +5984,9 @@ app.post('/bookings/:id/start-call', requireAuth, requireRole('psychologist'), a
 //     psychologist's one manual action, "Resolved" (Inquiry_Thread.resolved_at).
 
 const INQUIRY_MESSAGE_FIELDS = 'message_id, resident_id, psychologist_id, sender_role, body, created_at, read_at';
+// Encryption at rest, anonymous-by-default and delete-for-you -- see inquiryPrivacy.js.
+const { createInquiryPrivacy, encryptBody, decryptBody, decryptMessage, anonLabel, encryptionEnabled } = require('./inquiryPrivacy');
+const inqPrivacy = createInquiryPrivacy({ supabase });
 const SESSION_LENGTH_MS = 60 * 60 * 1000; // every slot is one hour (see appointmentStatus.js)
 
 // Per-booking status from the real records. 'expired' is not a stored state:
@@ -6122,11 +6125,11 @@ async function postInquiryMessage({ residentId, psychologistId, senderRole, body
 
   const { data, error } = await supabase
     .from('Inquiry_Message')
-    .insert([{ resident_id: residentId, psychologist_id: psychologistId, sender_role: senderRole, body }])
+    .insert([{ resident_id: residentId, psychologist_id: psychologistId, sender_role: senderRole, body: encryptBody(body) }])
     .select(INQUIRY_MESSAGE_FIELDS);
   if (error) return { error };
 
-  const message = data[0];
+  const message = decryptMessage(data[0]);
   const psychUserId = await getPsychologistUserId(psychologistId);
 
   io.to(`inquiry-${residentId}-${psychologistId}`).emit('new-inquiry-message', {
@@ -6147,10 +6150,12 @@ async function postInquiryMessage({ residentId, psychologistId, senderRole, body
           .from('Inquiry_Thread').select('resolved_at')
           .eq('resident_id', residentId).eq('psychologist_id', psychologistId).maybeSingle();
         const isNewInquiry = !prev || Boolean(thread?.resolved_at);
+        // Anonymous residents stay anonymous in the psychologist's notifications too.
+        const shownName = await inqPrivacy.residentNameFor(psychologistId, residentId, senderName);
         await sendNotifications([{
           user_id: psychUserId,
           type: 'message',
-          title: isNewInquiry ? `New inquiry from ${senderName || 'a resident'}` : `New message from ${senderName || 'a resident'}`,
+          title: isNewInquiry ? `New inquiry from ${shownName}` : `New message from ${shownName}`,
           body: 'Open Resident Inquiries to read and reply.',
           link: `/psychologist/inquiries?resident=${residentId}`,
           read: false,
@@ -6197,7 +6202,7 @@ app.get('/bookings/:id/messages', requireAuth, async (req, res) => {
   if (error) return res.status(500).json({ error: error.message });
 
   await markInquiryRead(pair.resident_id, pair.psychologist_id, role);
-  res.json(data);
+  res.json(data.map(decryptMessage));
 });
 
 app.post('/bookings/:id/messages', requireAuth, async (req, res) => {
@@ -6233,7 +6238,14 @@ app.get('/residents/me/inquiries', requireAuth, requireRole('resident'), async (
   if (error) return res.status(500).json({ error: error.message });
   if (messages.length === 0) return res.json([]);
 
-  const psychIds = [...new Set(messages.map((m) => m.psychologist_id))];
+  // Conversations the resident deleted for themselves stay hidden until a new message arrives.
+  const tpAll = await inqPrivacy.threadPrivacy({ residentId: req.user.user_id });
+  const clearedAt = new Map(tpAll.rows.map((r) => [r.psychologist_id, r.resident_cleared_at]));
+  const sharedMap = new Map(tpAll.rows.map((r) => [r.psychologist_id, Boolean(r.identity_shared)]));
+  const visibleMsgs = messages.filter((m) => { const c = clearedAt.get(m.psychologist_id); return !c || new Date(m.created_at) > new Date(c); });
+  if (visibleMsgs.length === 0) return res.json([]);
+
+  const psychIds = [...new Set(visibleMsgs.map((m) => m.psychologist_id))];
   const [{ data: psychs }, { data: bookings }] = await Promise.all([
     supabase.from('Psychologist').select('psychologist_id, profile_photo_url, User(name)').in('psychologist_id', psychIds),
     supabase.from('Booking')
@@ -6244,7 +6256,8 @@ app.get('/residents/me/inquiries', requireAuth, requireRole('resident'), async (
 
   const now = new Date();
   const rows = psychIds.map((pid) => {
-    const thread = messages.filter((m) => m.psychologist_id === pid);
+    const thread = visibleMsgs.filter((m) => m.psychologist_id === pid);
+    const booked = (bookings || []).some((b) => b.psychologist_id === pid);
     const psych = (psychs || []).find((p) => p.psychologist_id === pid);
     // Audio calls stay tied to a real, confirmed + paid upcoming booking.
     const callable = (bookings || [])
@@ -6256,12 +6269,16 @@ app.get('/residents/me/inquiries', requireAuth, requireRole('resident'), async (
       profile_photo_url: psych?.profile_photo_url
         ? supabase.storage.from('psychologist-photos').getPublicUrl(psych.profile_photo_url).data.publicUrl
         : null,
-      last_message: thread[0].body,
+      last_message: decryptBody(thread[0].body),
       last_message_at: thread[0].created_at,
       last_sender_role: thread[0].sender_role,
       unread_count: thread.filter((m) => m.sender_role === 'psychologist' && !m.read_at).length,
       call_booking_id: callable?.booking_id || null,
       call_schedule: callable?.schedule || null,
+      // What this psychologist can see: anonymous unless shared, or booked (a booking always identifies you).
+      identity_shared: !tpAll.available || booked || Boolean(sharedMap.get(pid)),
+      identity_locked: booked,
+      privacy_available: tpAll.available,
     };
   });
   res.json(rows);
@@ -6278,7 +6295,9 @@ app.get('/inquiries/:psychologistId/messages', requireAuth, requireRole('residen
   if (error) return res.status(500).json({ error: error.message });
 
   await markInquiryRead(req.user.user_id, req.params.psychologistId, 'resident');
-  res.json(data);
+  const tp = await inqPrivacy.threadPrivacy({ residentId: req.user.user_id, psychologistId: Number(req.params.psychologistId) });
+  const cleared = tp.rows[0]?.resident_cleared_at;
+  res.json(data.filter((m) => !cleared || new Date(m.created_at) > new Date(cleared)).map(decryptMessage));
 });
 
 // Residents may message any verified psychologist -- no booking required.
@@ -6307,6 +6326,85 @@ app.post('/inquiries/:psychologistId/messages', requireAuth, requireRole('reside
   });
   if (error) return res.status(500).json({ error: error.message });
   res.status(201).json(message);
+});
+
+// GET /residents/me/messages-privacy -- what the Messages page tells the resident about protection.
+app.get('/residents/me/messages-privacy', requireAuth, requireRole('resident'), async (req, res) => {
+  const tp = await inqPrivacy.threadPrivacy({ residentId: req.user.user_id });
+  res.json({ available: tp.available, encrypted: encryptionEnabled(), anonymous_label: anonLabel(req.user.user_id) });
+});
+
+// GET /inquiries/:psychologistId/privacy -- this conversation's privacy state.
+app.get('/inquiries/:psychologistId/privacy', requireAuth, requireRole('resident'), async (req, res) => {
+  const pid = Number(req.params.psychologistId);
+  if (!Number.isInteger(pid)) return res.status(400).json({ error: 'Invalid psychologist' });
+  const [tp, booked] = await Promise.all([
+    inqPrivacy.threadPrivacy({ residentId: req.user.user_id, psychologistId: pid }),
+    inqPrivacy.bookedPsychologists(req.user.user_id, [pid]),
+  ]);
+  const row = tp.rows[0];
+  res.json({
+    available: tp.available,
+    identity_shared: !tp.available || booked.has(pid) || Boolean(row?.identity_shared),
+    identity_locked: booked.has(pid),
+    identity_shared_at: row?.identity_shared_at || null,
+    anonymous_label: anonLabel(req.user.user_id),
+    encrypted: encryptionEnabled(),
+  });
+});
+
+// PUT /inquiries/:psychologistId/identity  { share: boolean, accept_conditions: true when sharing }
+// Sharing needs the conditions to have been reviewed and accepted. A booked
+// resident is always identified to their psychologist, so it can't be hidden.
+app.put('/inquiries/:psychologistId/identity', requireAuth, requireRole('resident'), async (req, res) => {
+  const pid = Number(req.params.psychologistId);
+  const share = req.body?.share === true;
+  if (!Number.isInteger(pid)) return res.status(400).json({ error: 'Invalid psychologist' });
+  if (typeof req.body?.share !== 'boolean') return res.status(400).json({ error: 'Choose whether to share your identity.' });
+  if (share && req.body?.accept_conditions !== true) return res.status(400).json({ error: 'Please review and accept the conditions before sharing your identity.' });
+  const { data: psych } = await supabase.from('Psychologist').select('psychologist_id, user_id, is_verified').eq('psychologist_id', pid).maybeSingle();
+  if (!psych?.is_verified) return res.status(404).json({ error: 'Psychologist not found' });
+  const booked = (await inqPrivacy.bookedPsychologists(req.user.user_id, [pid])).has(pid);
+  if (!share && booked) return res.status(409).json({ error: 'You have a booked session with this psychologist, so they already know who you are.' });
+
+  const now = new Date().toISOString();
+  const row = { resident_id: req.user.user_id, psychologist_id: pid, identity_shared: share, updated_at: now, ...(share ? { identity_shared_at: now } : {}) };
+  const { error } = await supabase.from('Inquiry_Thread').upsert([row], { onConflict: 'resident_id,psychologist_id' });
+  if (error) {
+    if (/identity_shared/.test(error.message)) return res.status(503).json({ error: 'This feature isn’t switched on yet. Ask the administrator to run db/inquiry_privacy.sql.' });
+    return res.status(500).json({ error: error.message });
+  }
+  writeAudit({ actor: req.user, action: share ? 'Shared identity with a psychologist' : 'Went anonymous with a psychologist', resourceType: 'inquiry', resourceId: pid });
+  if (psych.user_id) {
+    io.to('user-' + psych.user_id).emit('inquiry-updated', { resident_id: Number(req.user.user_id) });
+    if (share) {
+      sendNotifications([{
+        user_id: psych.user_id, type: 'message', read: false,
+        title: anonLabel(req.user.user_id) + ' shared their identity with you',
+        body: 'Their name is now shown in Resident Inquiries. Keep it confidential.',
+        link: '/psychologist/inquiries?resident=' + req.user.user_id,
+      }]).catch(() => {});
+    }
+  }
+  res.json({ identity_shared: share || booked, identity_locked: booked });
+});
+
+// POST /inquiries/:psychologistId/clear  { confirm: true } -- "Delete chat for you".
+// Hides the conversation from the resident only; the psychologist keeps their copy.
+app.post('/inquiries/:psychologistId/clear', requireAuth, requireRole('resident'), async (req, res) => {
+  const pid = Number(req.params.psychologistId);
+  if (!Number.isInteger(pid)) return res.status(400).json({ error: 'Invalid psychologist' });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: 'Please confirm deleting this chat.' });
+  const now = new Date().toISOString();
+  const { error } = await supabase.from('Inquiry_Thread')
+    .upsert([{ resident_id: req.user.user_id, psychologist_id: pid, resident_cleared_at: now, updated_at: now }], { onConflict: 'resident_id,psychologist_id' });
+  if (error) {
+    if (/resident_cleared_at/.test(error.message)) return res.status(503).json({ error: 'This feature isn’t switched on yet. Ask the administrator to run db/inquiry_privacy.sql.' });
+    return res.status(500).json({ error: error.message });
+  }
+  await markInquiryRead(req.user.user_id, pid, 'resident');
+  io.to('user-' + req.user.user_id).emit('inquiry-updated', { psychologist_id: pid });
+  res.json({ cleared_at: now });
 });
 
 // ---- Psychologist side ---------------------------------------------------------
@@ -6343,6 +6441,7 @@ app.get('/psychologists/me/inquiries', requireAuth, requireRole('psychologist'),
   // to "never resolved" rather than failing the whole inbox.
   const threads = threadsRes.error ? [] : threadsRes.data;
 
+  const identified = await inqPrivacy.identifiedResidents(psychologistId, residentIds);
   const now = new Date();
   const rows = [];
   for (const residentId of residentIds) {
@@ -6358,8 +6457,9 @@ app.get('/psychologists/me/inquiries', requireAuth, requireRole('psychologist'),
     );
     rows.push({
       resident_id: residentId,
-      resident_name: user.name,
-      last_message: thread[0].body,
+      resident_name: identified.get(residentId) ? user.name : anonLabel(residentId),
+      is_anonymous: !identified.get(residentId),
+      last_message: decryptBody(thread[0].body),
       last_message_at: thread[0].created_at,
       last_sender_role: thread[0].sender_role,
       unread_count,
@@ -6428,12 +6528,15 @@ app.get('/psychologists/me/inquiries/:residentId', requireAuth, requireRole('psy
     .sort((a, b) => new Date(b.schedule) - new Date(a.schedule))
     .map(serializeAppointment);
 
+  // An anonymous resident shows only their code: no name, barangay or join date.
+  const known = (await inqPrivacy.identifiedResidents(psychologistId, [residentId])).get(residentId);
   res.json({
     resident: {
       resident_id: residentId,
-      name: userRes.data.name,
-      barangay: userRes.data.Barangay ? [userRes.data.Barangay.name, userRes.data.Barangay.city].filter(Boolean).join(', ') : null,
-      member_since: userRes.data.created_at || null,
+      name: known ? userRes.data.name : anonLabel(residentId),
+      is_anonymous: !known,
+      barangay: known && userRes.data.Barangay ? [userRes.data.Barangay.name, userRes.data.Barangay.city].filter(Boolean).join(', ') : null,
+      member_since: known ? (userRes.data.created_at || null) : null,
       // My Clients only lists residents with a real booking -- link there
       // only when that page will actually show them.
       is_client: bookingsRes.data.length > 0,
@@ -6462,7 +6565,7 @@ app.get('/psychologists/me/inquiries/:residentId/messages', requireAuth, require
   if (error) return res.status(500).json({ error: error.message });
 
   await markInquiryRead(req.params.residentId, psychologistId, 'psychologist');
-  res.json(data);
+  res.json(data.map(decryptMessage));
 });
 
 app.post('/psychologists/me/inquiries/:residentId/messages', requireAuth, requireRole('psychologist'), async (req, res) => {
@@ -7164,9 +7267,34 @@ function passwordProblem(password) {
 }
 
 // Validates the "who are you" step shared by both sign-up paths.
+// Sign-up age rules: residents 15+, psychologists 21+ (Philippine date).
+const MIN_SIGNUP_AGE = { resident: 15, psychologist: 21 };
+function birthdateProblem(birthdate, role) {
+  const s = String(birthdate || '').trim();
+  if (!s) return 'Please enter your birthdate.';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  const d = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (!d || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return 'Please enter a valid birthdate.';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+  if (s > today) return 'Your birthdate cannot be in the future.';
+  const [ty, tm, td] = today.split('-').map(Number);
+  const age = ty - +m[1] - ((tm < +m[2] || (tm === +m[2] && td < +m[3])) ? 1 : 0);
+  if (age > 120) return 'Please enter a valid birthdate.';
+  const min = MIN_SIGNUP_AGE[role];
+  if (min && age < min) {
+    return role === 'psychologist'
+      ? `Psychologists must be at least ${min} years old to register.`
+      : `You must be at least ${min} years old to use OpenUp.`;
+  }
+  return null;
+}
+
 async function profileProblem(p) {
   if (!String(p.name || '').trim()) return 'Please enter your full name.';
   if (!SIGNUP_ROLES.includes(p.role)) return 'Please choose whether you are a Resident or a Psychologist.';
+  const bd = birthdateProblem(p.birthdate, p.role);
+  if (bd) return bd;
+  if (p.agree_terms !== true) return 'Please agree to the Terms and Conditions and Privacy Policy to sign up.';
   if (!p.barangay_id) return 'Please select your barangay.';
   const { data: b } = await supabase.from('Barangay').select('barangay_id').eq('barangay_id', p.barangay_id).maybeSingle();
   if (!b) return 'Please select a valid barangay.';
@@ -7182,12 +7310,21 @@ async function emailTaken(email) {
 }
 
 // The one place an account is created (email-verified or Google).
-async function createAccount({ name, email, passwordHash, role, barangay_id, license_no, credentials, googleUid }) {
+async function createAccount({ name, email, passwordHash, role, barangay_id, license_no, credentials, googleUid, birthdate, termsAcceptedAt }) {
   const row = {
     name: String(name).trim(), email, password: passwordHash, role, barangay_id, status: 'active',
+    birthdate: birthdate || null, terms_accepted_at: termsAcceptedAt || null,
     ...(googleUid ? { google_uid: googleUid, auth_provider: 'google' } : { auth_provider: 'password' }),
   };
-  const { data, error } = await supabase.from('User').insert([row]).select('user_id, name, email, role, barangay_id, status').single();
+  const fields = 'user_id, name, email, role, barangay_id, status';
+  let { data, error } = await supabase.from('User').insert([row]).select(fields).single();
+  // Before db/user_birthdate_terms.sql is run the columns don't exist yet;
+  // sign-up keeps working (validation still ran) instead of failing outright.
+  if (error && /birthdate|terms_accepted_at/.test(error.message || '')) {
+    console.warn('[signup] birthdate/terms columns missing -- run db/user_birthdate_terms.sql');
+    const { birthdate: _b, terms_accepted_at: _t, ...rest } = row;
+    ({ data, error } = await supabase.from('User').insert([rest]).select(fields).single());
+  }
   if (error) return { error };
   if (role === 'psychologist') {
     // Unverified and unbookable until an admin approves it.
@@ -7385,6 +7522,7 @@ app.post('/auth/register/start', async (req, res) => {
     name: String(b.name).trim(), role: b.role, barangay_id: Number(b.barangay_id),
     license_no: b.role === 'psychologist' ? String(b.license_no).trim() : null,
     credentials: b.role === 'psychologist' ? String(b.credentials).trim() : null,
+    birthdate: String(b.birthdate).trim(), terms_accepted_at: new Date().toISOString(),
     password_hash: await bcrypt.hash(String(b.password), 10),
   };
   const r = await issueCode(email, payload.name, payload);
@@ -7425,7 +7563,7 @@ app.post('/auth/register/verify', async (req, res) => {
     return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
   }
   const p = pending.payload;
-  const { user, error } = await createAccount({ ...p, email, passwordHash: p.password_hash });
+  const { user, error } = await createAccount({ ...p, email, passwordHash: p.password_hash, termsAcceptedAt: p.terms_accepted_at });
   if (error) return res.status(500).json({ error: friendlyDbError(error) });
   await supabase.from('Registration_Verification').delete().eq('email', email);
   res.status(201).json({ created: true, email: user.email });
@@ -7483,6 +7621,7 @@ app.post('/auth/google', async (req, res) => {
   const { user: created, error } = await createAccount({
     name: profile.name || g.name, email: g.email, passwordHash, role: profile.role, barangay_id: Number(profile.barangay_id),
     license_no: profile.license_no, credentials: profile.credentials, googleUid: g.uid,
+    birthdate: String(profile.birthdate).trim(), termsAcceptedAt: new Date().toISOString(),
   });
   if (error) return res.status(error.code === '23505' ? 409 : 500).json({ error: error.code === '23505' ? 'An account already exists for this Google account.' : friendlyDbError(error) });
   res.status(201).json(issueLogin(created));

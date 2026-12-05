@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
+  IconMask,
   IconMessages,
   IconSearch,
   IconX,
@@ -438,6 +439,7 @@ function ResidentInquiries() {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <p className={`text-sm truncate ${unread ? 'font-bold' : 'font-semibold'}`}>{inq.resident_name}</p>
+                          {inq.is_anonymous && <span title="This resident chose to stay anonymous. Their name is shown only if they share it or book a session." className="inline-flex items-center gap-1 shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-brand-ink/5 text-brand-ink/60"><IconMask size={11} /> Anonymous</span>}
                           <BookingBadge status={inq.booking_status} />
                         </div>
                         <p className={`text-xs truncate mt-0.5 ${unread ? 'text-brand-ink/80 font-medium' : 'text-brand-ink/50'}`}>
@@ -493,6 +495,7 @@ function ResidentInquiries() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <p className="text-base font-semibold truncate hover:underline underline-offset-2">{residentName || 'Loading...'}</p>
+                        {detail?.resident?.is_anonymous && <span title="This resident chose to stay anonymous. Their name is shown only if they share it or book a session." className="inline-flex items-center gap-1 shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-brand-ink/5 text-brand-ink/60"><IconMask size={11} /> Anonymous</span>}
                         {detail && <BookingBadge status={detail.booking_status} size="md" />}
                       </div>
                       {detail && (

@@ -342,7 +342,7 @@ const NAV_LINKS = [
 ];
 
 const FEATURES = [
-  { icon: 'chat', title: 'Anonymous Chat', desc: 'Reach out and talk without sharing who you are.' },
+  { icon: 'chat', title: 'Anonymous', desc: 'Reach out and talk without sharing who you are.' },
   { icon: 'calendar', title: 'Counseling Sessions', desc: 'Book one-on-one or group sessions with a licensed psychologist.' },
   { icon: 'bot', title: 'AI Crisis Companion', desc: 'Support in Bisaya, Filipino, or English, that escalates to a psychologist when it matters.' },
   { icon: 'chart', title: 'Mood Tracker', desc: 'Log how you feel and notice patterns over time.' },
@@ -590,7 +590,7 @@ function Landing() {
                   <div className="bg-white rounded-xl rounded-bl-sm shadow-lg p-2.5">
                     <div className="flex items-center gap-1.5 mb-0.5">
                       <SvgIcon name="chat" className="w-3.5 h-3.5 text-teal-700" />
-                      <p className="text-[11px] font-semibold text-slate-700">Anonymous Chat</p>
+                      <p className="text-[11px] font-semibold text-slate-700">Anonymous</p>
                     </div>
                     <p className="text-[9.5px] sm:text-[11px] text-slate-500 leading-snug">You’re not alone. I’m here to listen.</p>
                   </div>
@@ -646,7 +646,7 @@ function Landing() {
                   <div className="lp-pop bg-white rounded-2xl rounded-bl-md shadow-xl p-3.5" style={{ '--pop-rotate': '3deg' }}>
                     <div className="flex items-center gap-2 mb-1">
                       <SvgIcon name="chat" className="w-4 h-4 text-teal-700" />
-                      <p className="text-xs font-semibold text-slate-700">Anonymous Chat</p>
+                      <p className="text-xs font-semibold text-slate-700">Anonymous</p>
                     </div>
                     <p className="text-[11px] text-slate-500 leading-snug">You’re not alone in this. I’m here to listen.</p>
                   </div>
@@ -923,8 +923,8 @@ function Landing() {
               <p className="flex items-center gap-2"><SvgIcon name="phone" className="w-4 h-4 text-teal-700" /> [PHONE NUMBER]</p>
             </div>
             <div className="mt-4 flex gap-4 text-sm text-slate-500">
-              <a href="#" className="hover:text-teal-700">Privacy Policy</a>
-              <a href="#" className="hover:text-teal-700">Terms</a>
+              <a href="/privacy-policy" className="hover:text-teal-700">Privacy Policy</a>
+              <a href="/terms" className="hover:text-teal-700">Terms</a>
             </div>
           </div>
         </div>

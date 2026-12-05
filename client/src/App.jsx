@@ -4,6 +4,7 @@ import PrivacyConsentGate from './components/PrivacyConsentGate';
 import ConfirmHost from './components/ConfirmHost';
 import ToastHost from './components/ToastHost';
 import PrivacyPolicy from './pages/PrivacyPolicy';
+import TermsAndConditions from './pages/TermsAndConditions';
 import PrivacySettings from './pages/PrivacySettings';
 import AdminPrivacy from './pages/AdminPrivacy';
 import Landing from './pages/Landing';
@@ -86,6 +87,7 @@ function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/signup" element={<Signup />} />
       <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+      <Route path="/terms" element={<TermsAndConditions />} />
       <Route path="/privacy-settings" element={<PrivacySettings />} />
       <Route path="/admin/privacy" element={<AdminPrivacy />} />
       <Route path="/dashboard" element={<Dashboard />} />

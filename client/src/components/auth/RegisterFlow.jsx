@@ -3,6 +3,7 @@ import { IconEye, IconEyeOff, IconArrowRight, IconMailCheck } from '@tabler/icon
 import { API_URL } from '../../config';
 import { getGoogleIdToken, googleConfigured } from '../../firebase';
 import GoogleButton from './GoogleButton';
+import AgreementModal from './AgreementModal';
 
 // Registration in three steps:
 //   1. account  - email, password, confirm password  (+ OR / Sign up with Google)
@@ -17,6 +18,26 @@ import GoogleButton from './GoogleButton';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const passwordProblem = (p) => (p.length < 8 ? 'Password must be at least 8 characters.' : (!/[A-Za-z]/.test(p) || !/\d/.test(p)) ? 'Password must include both letters and numbers.' : '');
+
+// Age rules (the server checks the same): residents 15+, psychologists 21+.
+const MIN_AGE = { resident: 15, psychologist: 21 };
+const phToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+function birthdateProblem(value, role) {
+  if (!value) return 'Please enter your birthdate.';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return 'Please enter a valid birthdate.';
+  const today = phToday();
+  if (value > today) return 'Your birthdate cannot be in the future.';
+  const [ty, tm, td] = today.split('-').map(Number);
+  const age = ty - +m[1] - ((tm < +m[2] || (tm === +m[2] && td < +m[3])) ? 1 : 0);
+  if (age > 120 || +m[1] < 1900) return 'Please enter a valid birthdate.';
+  if (age < MIN_AGE[role]) {
+    return role === 'psychologist'
+      ? `Psychologists must be at least ${MIN_AGE.psychologist} years old to register.`
+      : `You must be at least ${MIN_AGE.resident} years old to use OpenUp.`;
+  }
+  return '';
+}
 
 const inputBase = 'w-full bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition';
 
@@ -69,7 +90,9 @@ function RegisterFlow({ onVerified, onLoggedIn, onBack, initialGoogle = null }) 
   const [step, setStep] = useState(initialGoogle ? 'details' : 'account');
   const [google, setGoogle] = useState(initialGoogle); // { idToken, email, name } when signing up with Google
   const [account, setAccount] = useState({ email: '', password: '', confirm: '' });
-  const [details, setDetails] = useState({ name: initialGoogle?.name || '', role: 'resident', barangay_id: '', license_no: '', credentials: '' });
+  const [details, setDetails] = useState({ name: initialGoogle?.name || '', role: 'resident', barangay_id: '', license_no: '', credentials: '', birthdate: '', agree_terms: false });
+  const [agreeError, setAgreeError] = useState('');
+  const [showAgreement, setShowAgreement] = useState(false);
   const [barangays, setBarangays] = useState([]);
   const [barangayError, setBarangayError] = useState('');
   const [error, setError] = useState('');
@@ -144,10 +167,17 @@ function RegisterFlow({ onVerified, onLoggedIn, onBack, initialGoogle = null }) 
   const submitDetails = async (e) => {
     e.preventDefault();
     if (!details.name.trim() || !details.barangay_id) return setError('Please fill in all required fields.');
+    const bd = birthdateProblem(details.birthdate, details.role);
+    if (bd) return setError(bd);
     if (details.role === 'psychologist' && (!details.license_no.trim() || !details.credentials.trim())) {
       return setError('PRC license number and credentials are required for psychologists.');
     }
+    if (!details.agree_terms) {
+      setError('');
+      return setAgreeError('Please agree to the Terms and Conditions and Privacy Policy to sign up.');
+    }
     setError('');
+    setAgreeError('');
     setLoading(true);
     try {
       if (google) {
@@ -273,6 +303,16 @@ function RegisterFlow({ onVerified, onLoggedIn, onBack, initialGoogle = null }) 
               <input id="reg-name" autoComplete="name" placeholder="Enter your full name" value={details.name} onChange={(e) => setDetails({ ...details, name: e.target.value })} className={inputBase} />
             </div>
             <div>
+              <Label htmlFor="reg-birthdate">Birthdate</Label>
+              <input
+                id="reg-birthdate" type="date" autoComplete="bday" min="1900-01-01" max={phToday()}
+                value={details.birthdate} onChange={(e) => setDetails({ ...details, birthdate: e.target.value })} className={inputBase}
+              />
+              <p className="text-xs text-slate-400 mt-1.5">
+                Kept private, never shown on your profile. {details.role === 'psychologist' ? 'Psychologists must be 21 or older.' : 'You must be 15 or older.'}
+              </p>
+            </div>
+            <div>
               <Label htmlFor="reg-role">I am a</Label>
               <select id="reg-role" value={details.role} onChange={(e) => setDetails({ ...details, role: e.target.value })} className={inputBase}>
                 <option value="resident">Resident</option>
@@ -303,12 +343,40 @@ function RegisterFlow({ onVerified, onLoggedIn, onBack, initialGoogle = null }) 
               {barangayError && <p className="text-red-600 text-xs mt-1">{barangayError}</p>}
             </div>
           </div>
+          <div className="mt-5">
+            <label htmlFor="reg-agree" className="flex items-start gap-2.5 text-sm text-slate-600 cursor-pointer">
+              <input
+                id="reg-agree" type="checkbox" checked={details.agree_terms}
+                onChange={(e) => {
+                  // Ticking opens the agreements; only "I Agree" there checks the box.
+                  if (e.target.checked) setShowAgreement(true);
+                  else setDetails({ ...details, agree_terms: false });
+                }}
+                aria-invalid={Boolean(agreeError)} aria-describedby={agreeError ? 'reg-agree-error' : undefined}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-teal-700"
+              />
+              <span>
+                By signing up, you agree to our{' '}
+                <a href="/terms" target="_blank" rel="noopener noreferrer" className="font-semibold text-teal-700 hover:underline">Terms and Conditions</a>
+                {' '}and{' '}
+                <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-semibold text-teal-700 hover:underline">Privacy Policy</a>.
+              </span>
+            </label>
+            {agreeError && <p id="reg-agree-error" role="alert" className="text-xs text-red-600 mt-1.5 ml-6.5">{agreeError}</p>}
+          </div>
           {errorBox}
           <NavButtons
-            onBack={() => { setError(''); if (google && initialGoogle) { onBack?.(); } else { setGoogle(null); setStep('account'); } }}
+            onBack={() => { setError(''); setAgreeError(''); if (google && initialGoogle) { onBack?.(); } else { setGoogle(null); setStep('account'); } }}
             loading={loading} continueLabel={google ? 'Create account' : 'Continue'}
           />
         </form>
+      )}
+
+      {showAgreement && (
+        <AgreementModal
+          onClose={() => setShowAgreement(false)}
+          onAgree={() => { setDetails((d) => ({ ...d, agree_terms: true })); setAgreeError(''); setShowAgreement(false); }}
+        />
       )}
 
       {step === 'verify' && (

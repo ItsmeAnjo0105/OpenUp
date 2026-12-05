@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   IconCamera, IconPencil, IconUser, IconBriefcase, IconCash, IconCircleCheck, IconAlertTriangle, IconSend, IconLock,
 } from '@tabler/icons-react';
-import PsychologistLayout from '../components/PsychologistLayout';
 import CredentialsSection from '../components/verification/CredentialsSection';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
@@ -179,7 +178,7 @@ function PsychologistProfile() {
   });
 
   return (
-    <PsychologistLayout>
+    <>
       <div className="flex flex-wrap items-start justify-between gap-3 mb-1">
         <div>
           <h1 className="font-display text-2xl font-semibold">Profile</h1>
@@ -394,7 +393,7 @@ function PsychologistProfile() {
           <PrivacyConsentCard />
         </div>
       )}
-    </PsychologistLayout>
+    </>
   );
 }
 

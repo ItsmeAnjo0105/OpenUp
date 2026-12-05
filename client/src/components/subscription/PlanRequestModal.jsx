@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { IconX, IconCircleCheck, IconArrowRight, IconAlertTriangle, IconStar } from '@tabler/icons-react';
-import { peso, credits, fmtDate, addMonths } from '../../utils/subscriptionStatus';
+import { peso, credits, fmtDate, addMonths, LGU_CORE_MODULES, costPerCredit } from '../../utils/subscriptionStatus';
 import { playClick, playHover } from '../../utils/sound';
 
 // Barangay > Subscription: clicking a plan card opens this. Step 1 shows the
@@ -64,12 +64,31 @@ function PlanRequestModal({ plan, current, hasOpenRequest, onClose, onSubmit }) 
               <Fact label="Care Credits" value={credits(plan.care_credits)} />
               <Fact label="Duration" value={`${plan.validity_months} months`} />
             </div>
+            <div className="mt-3 rounded-xl bg-brand-bg/70 px-4 py-3 text-sm space-y-1">
+              {plan.suggested_for && <p><span className="text-brand-ink/55">Suggested for:</span> {plan.suggested_for}</p>}
+              {costPerCredit(plan) != null && <p><span className="text-brand-ink/55">Cost per Care Credit:</span> ₱{costPerCredit(plan).toLocaleString('en-PH', { maximumFractionDigits: 2 })}</p>}
+              <p>
+                <span className="text-brand-ink/55">Counseling sessions:</span>{' '}
+                {plan.estimated_sessions != null
+                  ? <>{plan.estimated_sessions === 0 ? 'less than 1' : <>about <b>{plan.estimated_sessions}</b></>} (estimate at the current ₱{Number(plan.session_rate.average).toLocaleString()} average rate; actual rates vary)</>
+                  : 'Session estimate currently unavailable'}
+              </p>
+            </div>
 
-            <h3 className="text-sm font-semibold mt-5 mb-2">Included</h3>
+            <h3 className="text-sm font-semibold mt-5 mb-2">Plan benefits</h3>
             <ul className="space-y-1.5">
               {features.map((f) => (
                 <li key={f} className="flex items-start gap-2 text-sm text-brand-ink/75">
                   <IconCircleCheck size={16} className="text-brand-primary mt-0.5 shrink-0" /> {f}
+                </li>
+              ))}
+            </ul>
+
+            <h3 className="text-sm font-semibold mt-5 mb-2">Included in all LGU plans</h3>
+            <ul className="grid sm:grid-cols-2 gap-x-4 gap-y-1">
+              {LGU_CORE_MODULES.map((m) => (
+                <li key={m} className="flex items-start gap-2 text-xs text-brand-ink/70">
+                  <IconCircleCheck size={14} className="text-brand-primary mt-0.5 shrink-0" /> {m}
                 </li>
               ))}
             </ul>

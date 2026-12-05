@@ -218,6 +218,16 @@ function CrisisCompanion() {
         return;
       }
 
+      if (data.code === 'AI_DAILY_LIMIT') {
+        // Daily limit reached (never applies to a message that looks like a crisis).
+        // Keep help visible; mention plans gently, without pressure.
+        setMessages([...newMessages, {
+          role: 'assistant',
+          content: `You've reached today's ${data.limit} AI messages — they reset at midnight. If you're struggling right now, please call NCMH 1553 (free, 24/7) or [find a psychologist](/booking) — and if you tell me you're in danger or thinking of hurting yourself, I will still answer. Your [Mood Tracker](/mood-tracker), [Voice Journal](/voice-journal) and [wellness resources](/resources) are always free. If you'd like more daily messages, you can see the [OpenUp plans](/resident/subscription).`,
+        }]);
+        return;
+      }
+
       if (!res.ok || !data.reply) {
         setMessages([...newMessages, { role: 'assistant', content: "Sorry, I couldn't respond just now. Please try again in a moment." }]);
         return;

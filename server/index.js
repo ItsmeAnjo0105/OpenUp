@@ -4334,15 +4334,30 @@ function serializeSubscription(sub, openRequest, credits, now = new Date()) {
 
 // --------------------------- Barangay (LGU) --------------------------------
 
+// Average session price of verified psychologists who have set one -- used to
+// estimate how many counseling sessions a plan's Care Credits can fund. A plan's
+// Care Credits are added to the barangay budget at 1 credit = PHP 1, and each
+// credit the barangay issues pays for one whole session (pay_appointment_with_credit).
+async function sessionRate() {
+  const { data } = await supabase.from('Psychologist').select('session_price').eq('is_verified', true).not('session_price', 'is', null);
+  const prices = (data || []).map((p) => Number(p.session_price)).filter((n) => n > 0);
+  if (!prices.length) return { average: null, count: 0 };
+  return { average: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length), count: prices.length };
+}
+const withSessionRate = (plans, rate) => plans.map((p) => ({
+  ...p,
+  session_rate: rate,
+  estimated_sessions: rate.average ? Math.floor(Number(p.care_credits) / rate.average) : null,
+}));
+
 // GET /lgu/me/subscription-plans — the active catalog a barangay can browse.
 app.get('/lgu/me/subscription-plans', requireAuth, requireRole('lgu'), async (req, res) => {
-  const { data, error } = await supabase
-    .from('Subscription_Plan')
-    .select('*')
-    .eq('is_active', true)
-    .order('price', { ascending: true });
+  const [{ data, error }, rate] = await Promise.all([
+    supabase.from('Subscription_Plan').select('*').eq('is_active', true).order('price', { ascending: true }),
+    sessionRate(),
+  ]);
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
+  res.json(withSessionRate(data, rate));
 });
 
 // GET /lgu/me/subscription — current term (with derived status, days left and
@@ -6775,14 +6790,17 @@ app.post('/care-credits/allocate', requireAuth, requireRole('admin'), async (req
 // GET /admin/subscription-plans — the full catalog, including retired plans, so
 // the admin can still see and reactivate something they'd turned off.
 app.get('/admin/subscription-plans', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data, error } = await supabase.from('Subscription_Plan').select('*').order('price', { ascending: true });
+  const [{ data, error }, rate] = await Promise.all([
+    supabase.from('Subscription_Plan').select('*').order('price', { ascending: true }),
+    sessionRate(),
+  ]);
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
+  res.json(withSessionRate(data, rate));
 });
 
 // POST /admin/subscription-plans — add a new plan tier to the catalog.
 app.post('/admin/subscription-plans', requireAuth, requireRole('admin'), async (req, res) => {
-  const { name, description, price, care_credits, validity_months, is_featured, features } = req.body;
+  const { name, description, price, care_credits, validity_months, is_featured, features, suggested_for } = req.body;
   if (!name || !price || !care_credits) {
     return res.status(400).json({ error: 'name, price, and care_credits are required' });
   }
@@ -6796,9 +6814,10 @@ app.post('/admin/subscription-plans', requireAuth, requireRole('admin'), async (
       validity_months: validity_months ? Number(validity_months) : 12,
       is_featured: Boolean(is_featured),
       ...(Array.isArray(features) ? { features: features.map((x) => String(x).trim()).filter(Boolean).slice(0, 12) } : {}),
+      ...(suggested_for !== undefined ? { suggested_for: String(suggested_for || '').trim().slice(0, 120) || null } : {}),
     }])
     .select();
-  if (error) return res.status(500).json({ error: error.message });
+  if (error) return res.status(500).json({ error: /suggested_for/.test(error.message) ? 'Run db/plan_details.sql to save "Suggested for".' : error.message });
   res.status(201).json(data[0]);
 });
 
@@ -6807,8 +6826,9 @@ app.post('/admin/subscription-plans', requireAuth, requireRole('admin'), async (
 // already on it keeps its own snapshot of the terms (Subscription.plan_name/price/
 // care_credits), so nobody currently subscribed is affected.
 app.patch('/admin/subscription-plans/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const { name, description, price, care_credits, validity_months, is_featured, is_active, features } = req.body;
+  const { name, description, price, care_credits, validity_months, is_featured, is_active, features, suggested_for } = req.body;
   const updates = {};
+  if (suggested_for !== undefined) updates.suggested_for = String(suggested_for || '').trim().slice(0, 120) || null;
   if (name !== undefined) updates.name = name;
   if (description !== undefined) updates.description = description;
   if (price !== undefined) updates.price = Number(price);
@@ -6819,7 +6839,7 @@ app.patch('/admin/subscription-plans/:id', requireAuth, requireRole('admin'), as
   if (Array.isArray(features)) updates.features = features.map((x) => String(x).trim()).filter(Boolean).slice(0, 12);
 
   const { data, error } = await supabase.from('Subscription_Plan').update(updates).eq('plan_id', req.params.id).select();
-  if (error) return res.status(500).json({ error: error.message });
+  if (error) return res.status(500).json({ error: /suggested_for/.test(error.message) ? 'Run db/plan_details.sql to save "Suggested for".' : error.message });
   if (!data || data.length === 0) return res.status(404).json({ error: 'Plan not found' });
   res.json(data[0]);
 });
@@ -7372,6 +7392,19 @@ async function createAccount({ name, email, passwordHash, role, barangay_id, lic
       return { error: psychError };
     }
   }
+  // The sign-up form's required "I agree to the Terms and Conditions and
+  // Privacy Policy" (read in full in the agreement pop-up) IS the privacy
+  // consent, so it is recorded here and not asked again after the first login.
+  if (termsAcceptedAt && CONSENT_ROLES.has(role)) {
+    try {
+      const state = await getPolicyState(audienceFor(role));
+      await recordConsent({ user_id: data.user_id, role }, 'accepted', {
+        version: state.current.version, optional: cleanOptionalConsents({}, {}), details: { source: 'sign-up agreement' },
+      });
+    } catch (err) {
+      console.warn('[consent] could not record the sign-up agreement:', err.message);
+    }
+  }
   if (role === 'resident' && data.barangay_id) {
     getLguUserIdForBarangay(data.barangay_id).then((lguId) => lguId && sendNotifications({
       user_id: lguId, title: 'New resident registered', body: 'A new resident from your barangay joined OpenUp.',
@@ -7716,6 +7749,14 @@ app.post('/auth/login', async (req, res) => {
   });
 });
 
+// Resident personal subscriptions (Basic / Plus / Premium) -- see residentSubscriptions.js.
+// Separate from the barangay subscription and Care Credits.
+const residentSubs = require('./residentSubscriptions').createResidentSubscriptions({
+  supabase, app, requireAuth, requireRole, writeAudit, paymentMode, paymongoRequest,
+  sendNotifications: (rows) => sendNotifications(rows),
+  frontendUrl: () => process.env.FRONTEND_URL || 'http://localhost:5173',
+});
+
 // Personal Settings for every role (preferences, account summary, Report a Problem) -- see userSettings.js.
 require('./userSettings').createUserSettings({
   supabase, app, requireAuth, requireRole, writeAudit,
@@ -7900,6 +7941,20 @@ app.get('/consent/me', requireAuth, async (req, res) => {
       return res.json({ applies, required: false, current_version: current.version, setup_error: 'Run db/privacy_consent.sql to enable Privacy & Consent.' });
     }
     return res.status(500).json({ error: error.message });
+  }
+  // Signed up with the Terms & Privacy agreement before it was recorded as
+  // consent: record it now -- unless the policy changed after they agreed,
+  // in which case they review the new version once.
+  if (!data && applies) {
+    const { data: me } = await supabase.from('User').select('terms_accepted_at').eq('user_id', req.user.user_id).maybeSingle();
+    const agreedAt = me?.terms_accepted_at ? new Date(me.terms_accepted_at).getTime() : null;
+    const publishedAt = current.published_at || current.effective_date;
+    if (agreedAt && (!publishedAt || new Date(publishedAt).getTime() <= agreedAt)) {
+      const recorded = await recordConsent(req.user, 'accepted', {
+        version: current.version, optional: cleanOptionalConsents({}, {}), details: { source: 'sign-up agreement (recorded at first login)' },
+      });
+      if (!recorded.error) return res.json({ ...consentResponse(recorded.data), applies, required: false, current_version: current.version });
+    }
   }
   const accepted = consentIsCurrent(data, state);
   const required = applies && !accepted;
@@ -9323,6 +9378,22 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   // itself, just whether this turn tripped the check. Best-effort: a logging
   // failure shouldn't break the conversation.
   supabase.from('AI_Detection_Log').insert([{ user_id: userId, crisis_detected: isCrisis }]).then(() => {});
+
+  // Daily AI message limit for residents by personal plan (Basic 25, Plus 200,
+  // Premium unlimited). A message that looks like a crisis is NEVER limited.
+  if (req.user.role === 'resident' && !isCrisis) {
+    const plan = await residentSubs.entitlement(userId);
+    const limit = (await residentSubs.getPlans())[plan].ai_daily;
+    if (limit != null) {
+      const used = await residentSubs.aiUsedToday(userId).catch(() => 0);
+      if (used >= limit) {
+        return res.status(429).json({
+          code: 'AI_DAILY_LIMIT', plan, limit,
+          error: `You have reached today’s ${limit} AI messages. They reset at midnight. If you are struggling right now, crisis help is always available.`,
+        });
+      }
+    }
+  }
 
   // `history` already ends with this same user message (the client appends it before sending),
   // so it's passed through as-is rather than appending `message` a second time. A wider

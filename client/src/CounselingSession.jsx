@@ -6,6 +6,7 @@ import {
   IconUrgent, IconHeadphones,
 } from '@tabler/icons-react';
 import { API_URL, authHeader } from './config';
+import { loadJitsi, preconnectJitsi, callConfig, JITSI_DOMAIN } from './utils/jitsi';
 import { confirmAction } from './utils/confirm';
 import ConfirmDialog from './components/ConfirmDialog';
 
@@ -65,6 +66,8 @@ function CallCard({ bookingId, autoJoin, onLeave, embedded }) {
   const [joinedAt, setJoinedAt] = useState(0);
   const [now, setNow] = useState(0);
   const autoJoined = useRef(false);
+  const [step, setStep] = useState('loading'); // loading | connecting | almost (while joining)
+  const [connectStart, setConnectStart] = useState(0);
 
   const loadInfo = useCallback(() => {
     fetch(`${API_URL}/bookings/${bookingId}/call`, { headers: authHeader() })
@@ -92,32 +95,52 @@ function CallCard({ bookingId, autoJoin, onLeave, embedded }) {
   if (state === 'upcoming' && now && now >= opensAt) state = 'open';
   if (state === 'open' && now && now > closesAt && phase !== 'joined') state = 'ended';
 
+  // Warm up while the user reads the card: open the 8x8 connection, load the
+  // call script, and (when the room is open) fetch the room pass in advance,
+  // so pressing Join only has to start the call itself.
+  const tokenRef = useRef(null); // { data, at }
+  useEffect(() => {
+    if (state !== 'open' && state !== 'upcoming') return;
+    preconnectJitsi();
+    loadJitsi().catch(() => { /* reported when joining */ });
+  }, [state]);
+  useEffect(() => {
+    if (state !== 'open' || phase !== 'idle' || tokenRef.current) return;
+    fetch(`${API_URL}/jitsi-token/${bookingId}`, { headers: authHeader() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d?.token) tokenRef.current = { data: d, at: Date.now() }; })
+      .catch(() => {});
+  }, [state, phase, bookingId]);
+
   const join = useCallback(async () => {
     setCallError('');
     setPhase('connecting');
-    if (!window.JitsiMeetExternalAPI) {
-      setCallError('The call service could not load. Check your internet connection or any ad blocker, then reload the page.');
-      setPhase('idle');
-      return;
-    }
+    setStep('loading');
+    setConnectStart(Date.now());
     try {
-      const res = await fetch(`${API_URL}/jitsi-token/${bookingId}`, { headers: authHeader() });
-      const data = await res.json();
-      if (!res.ok) { setCallError(data.error || 'Could not open the call.'); setPhase('idle'); if (data.state) setInfo((i) => ({ ...i, ...data })); return; }
+      // Script and room pass in parallel (both are usually ready already).
+      const cached = tokenRef.current && Date.now() - tokenRef.current.at < 45 * 60000 ? tokenRef.current.data : null;
+      tokenRef.current = null; // a pass is used once
+      const [JitsiAPI, data] = await Promise.all([
+        loadJitsi(),
+        cached || fetch(`${API_URL}/jitsi-token/${bookingId}`, { headers: authHeader() }).then(async (res) => {
+          const d = await res.json();
+          if (!res.ok) { const e = new Error(d.error || 'Could not open the call.'); e.info = d; throw e; }
+          return d;
+        }),
+      ]);
       dispose();
-      const api = new window.JitsiMeetExternalAPI('8x8.vc', {
+      setStep('connecting');
+      const api = new JitsiAPI(JITSI_DOMAIN, {
         roomName: data.room,
         jwt: data.token,
         parentNode: containerRef.current,
         width: '100%',
         height: '100%',
-        configOverwrite: {
-          disableVideo: true, startWithVideoMuted: true, startAudioOnly: true, startWithAudioMuted: false,
-          prejoinPageEnabled: false, prejoinConfig: { enabled: false }, disableDeepLinking: true,
-        },
-        interfaceConfigOverwrite: { TOOLBAR_BUTTONS: ['microphone', 'hangup'], SHOW_JITSI_WATERMARK: false, MOBILE_APP_PROMO: false },
+        ...callConfig(),
       });
       apiRef.current = api;
+      api.addListener('browserSupport', () => setStep('almost'));
       const count = () => { try { setOthers(Math.max(0, api.getNumberOfParticipants() - 1)); } catch { /* not ready */ } };
       api.addListener('videoConferenceJoined', () => {
         setPhase('joined');
@@ -132,11 +155,15 @@ function CallCard({ bookingId, autoJoin, onLeave, embedded }) {
       const left = () => { dispose(); setPhase('left'); setOthers(0); onLeave?.(); };
       api.addListener('videoConferenceLeft', left);
       api.addListener('readyToClose', left);
-    } catch {
-      setCallError('Could not open the call. Please try again.');
+    } catch (e) {
+      setCallError(e?.message || 'Could not open the call. Please try again.');
+      if (e?.info?.state) setInfo((i) => ({ ...i, ...e.info }));
       setPhase('idle');
     }
   }, [bookingId, onLeave]);
+
+  // Slow join: offer a clean retry instead of an endless spinner.
+  const retry = () => { dispose(); setPhase('idle'); setTimeout(join, 0); };
 
   // "Audio call" was already pressed elsewhere: join once the room is open.
   useEffect(() => {
@@ -175,9 +202,28 @@ function CallCard({ bookingId, autoJoin, onLeave, embedded }) {
       <div className={inCall ? 'relative' : 'hidden'}>
         <div ref={containerRef} className="h-[340px] sm:h-[400px] bg-[#1c2420]" />
         {phase === 'connecting' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#1c2420] text-white/80">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#1c2420] px-6 text-center text-white/85">
             <IconLoader2 size={26} className="animate-spin" />
-            <p className="mt-3 text-sm">Connecting… allow microphone access if your browser asks.</p>
+            <ol className="mt-4 space-y-1.5 text-sm text-left">
+              {[['loading', 'Loading secure call'], ['connecting', 'Connecting to the call'], ['almost', 'Almost there — allow your microphone if asked']].map(([k, label], i) => {
+                const order = ['loading', 'connecting', 'almost'];
+                const done = order.indexOf(step) > i;
+                const current = step === k;
+                return (
+                  <li key={k} className={`flex items-center gap-2 ${current ? 'text-white' : done ? 'text-emerald-300' : 'text-white/40'}`}>
+                    {done ? <IconCircleCheck size={16} /> : current ? <IconLoader2 size={16} className="animate-spin" /> : <span className="inline-block h-4 w-4 rounded-full border border-white/30" />}
+                    {label}
+                  </li>
+                );
+              })}
+            </ol>
+            {connectStart > 0 && now > 0 && <p className="mt-3 text-xs text-white/45">{Math.max(0, Math.floor((now - connectStart) / 1000))} s</p>}
+            {connectStart > 0 && now - connectStart > 25000 && (
+              <div className="mt-4">
+                <p className="text-xs text-white/70">Taking longer than usual. Check your internet connection.</p>
+                <button type="button" onClick={retry} className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-4 py-1.5 text-xs font-medium hover:bg-white/25"><IconRefresh size={14} /> Try again</button>
+              </div>
+            )}
           </div>
         )}
       </div>

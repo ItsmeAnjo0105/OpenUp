@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  IconCreditCard, IconStar, IconHistory, IconCircleCheckFilled, IconCalendarEvent, IconCircleCheck, IconX, IconAlertTriangle,
+  IconCreditCard, IconStar, IconHistory, IconCalendarEvent, IconCircleCheck, IconX, IconAlertTriangle, IconCheck,
+  IconLeaf, IconSparkles, IconBuildingCommunity, IconCrown, IconHeartHandshake, IconChevronRight, IconShieldCheck,
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
@@ -13,7 +15,7 @@ import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 import {
   SUBSCRIPTION_STATUS_META, REQUEST_STATUS_META, PAYMENT_STATUS_LABEL, HISTORY_LABEL,
-  peso, credits, fmtDate, fmtShortDate, activationText,
+  peso, credits, fmtDate, fmtShortDate, activationText, LGU_CORE_MODULES, costPerCredit, bestValuePlanId,
 } from '../utils/subscriptionStatus';
 
 const SUBMITTED_MESSAGE = 'Your subscription renewal request has been successfully submitted. Your current subscription will remain active while the Admin reviews your request.';
@@ -120,19 +122,17 @@ function LguSubscription() {
   const statusMeta = SUBSCRIPTION_STATUS_META[sub?.display_status] || SUBSCRIPTION_STATUS_META.none;
   const pctLeft = sub?.days_remaining != null && sub?.term_days ? Math.min(100, Math.round((sub.days_remaining / sub.term_days) * 100)) : 0;
   const running = sub?.status === 'active';
+  // Cheapest to most expensive, so the tiers read left to right.
+  const sortedPlans = [...plans].sort((a, b) => Number(a.price) - Number(b.price));
+  const allFeatures = [...new Set(sortedPlans.flatMap((p) => p.features || []))];
+  const bestValueId = bestValuePlanId(sortedPlans);
 
   return (
     <LguLayout>
-      <div className="flex items-start justify-between gap-4 mb-1">
-        <div>
-          <h1 className="font-display text-2xl font-semibold flex items-center gap-2">
-            <IconCreditCard size={22} className="text-brand-primary" /> Subscription
-          </h1>
-          <p className="text-brand-ink/60 text-sm">
-            Your barangay's OpenUp subscription. Renewals are requested here, approved by the OpenUp admin, and activate
-            automatically when your current plan ends -- nothing renews or charges automatically.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-1">
+        <h1 className="font-display text-2xl font-semibold flex items-center gap-2">
+          <IconCreditCard size={22} className="text-brand-primary" /> Subscription
+        </h1>
         <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
           <ExportReportButton reportName="Subscription Report" auditKey="lgu-subscription" periods={['month', 'year', 'custom']} build={buildSubscription} />
           <LguTopBar />
@@ -149,260 +149,312 @@ function LguSubscription() {
         </div>
       )}
 
-      {error && <p className="text-sm text-red-600 mb-4 mt-4">{error}</p>}
-      {subscription?.setup_error && <p className="text-sm text-red-600 mb-4 mt-4">{subscription.setup_error}</p>}
+      <div className="max-w-6xl mx-auto space-y-6 mt-4">
+        <div className="text-center max-w-2xl mx-auto">
+          <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-primary/10 text-brand-primary"><IconBuildingCommunity size={24} /></span>
+          <h2 className="font-display text-3xl font-semibold mt-3">Choose Your Barangay Plan</h2>
+          <p className="text-brand-ink/60 mt-1">Plans include Care Credits your barangay gives residents for counseling. Renewals are requested here and approved by the OpenUp admin — nothing renews or charges automatically.</p>
+        </div>
 
-      {/* ---------------- Current subscription ---------------- */}
-      {sub && (
-        <section className="bg-brand-surface rounded-2xl shadow-sm p-6 mt-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <h2 className="font-display text-base font-semibold">Current Subscription</h2>
-            <span className={`text-xs font-medium px-3 py-1 rounded-full ${statusMeta.badge}`}>{statusMeta.label}</span>
-          </div>
+        {error && <p className="rounded-2xl bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
+        {subscription?.setup_error && <p className="rounded-2xl bg-red-50 px-4 py-3 text-sm text-red-700">{subscription.setup_error}</p>}
+        {!sub && !error && <p className="text-center text-sm text-brand-ink/50">Loading your subscription…</p>}
 
-          {sub.plan_name ? (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <Stat label="Current plan" value={sub.plan_name} strong />
-                <Stat label="Price" value={peso(sub.price)} />
-                <Stat label="Care Credits included" value={credits(sub.care_credits)} />
-                <Stat label="Remaining Care Credits" value={credits(sub.remaining_credits)} hint="Unallocated balance in your barangay budget" />
-                <Stat label="Started" value={fmtDate(sub.started_at)} />
-                <Stat label="Expires" value={fmtDate(sub.expires_at)} />
-                <Stat label="Status" value={statusMeta.label} />
-                <Stat label="Days remaining" value={running ? `${sub.days_remaining} day${sub.days_remaining === 1 ? '' : 's'}` : '—'} />
+        {/* ---------------- Your plan + side cards ---------------- */}
+        {sub && (
+          <div className="grid gap-4 lg:grid-cols-3">
+            <section className="lg:col-span-2 bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-brand-ink/45">Your barangay’s plan</p>
+                  <p className="font-display text-2xl font-semibold mt-1">{sub.plan_name || 'No plan yet'}</p>
+                </div>
+                <span className={`text-xs font-semibold px-3 py-1 rounded-full ${statusMeta.badge}`}>{statusMeta.label}</span>
               </div>
 
-              {running && (
+              {sub.plan_name ? (
+                <>
+                  <div className="mt-4 grid gap-3 grid-cols-2 sm:grid-cols-4 text-sm">
+                    <Tile label="Price" value={peso(sub.price)} />
+                    <Tile label="Started" value={fmtDate(sub.started_at)} />
+                    <Tile label="Expires" value={fmtDate(sub.expires_at)} />
+                    <Tile label="Days left" value={running ? `${sub.days_remaining}` : '—'} />
+                  </div>
+                  {running && (
+                    <div className="mt-4">
+                      <div className="flex justify-between text-xs text-brand-ink/55 mb-1">
+                        <span>{sub.days_remaining} of {sub.term_days} days left</span>
+                        <span>Expires {fmtShortDate(sub.expires_at)}</span>
+                      </div>
+                      <div className="h-2 bg-brand-ink/10 rounded-full overflow-hidden" role="progressbar" aria-valuenow={pctLeft} aria-valuemin={0} aria-valuemax={100}>
+                        <div className={`h-full rounded-full ${statusMeta.bar}`} style={{ width: `${pctLeft}%` }} />
+                      </div>
+                    </div>
+                  )}
+                  {sub.display_status === 'expiring_soon' && (
+                    <Notice tone="orange">
+                      Your subscription expires in {sub.days_remaining} day{sub.days_remaining === 1 ? '' : 's'}. Choose a plan below to submit your renewal request.
+                    </Notice>
+                  )}
+                  {sub.status === 'expired' && (
+                    <Notice tone="gray">
+                      This subscription expired on {fmtDate(sub.expires_at)}. New budget funding and Care Credit issuance are paused until a new
+                      subscription is approved, paid and activated. Your records, residents and previously issued Care Credits are kept.
+                    </Notice>
+                  )}
+                  {sub.status === 'cancelled' && <Notice tone="red">This subscription was cancelled. Choose a plan below to request a new one.</Notice>}
+                </>
+              ) : (
+                <p className="mt-3 text-sm text-brand-ink/55">No subscription yet — choose a plan below to submit your first request.</p>
+              )}
+            </section>
+
+            <div className="space-y-4">
+              <section className="bg-brand-surface rounded-2xl shadow-sm p-5">
+                <p className="font-medium flex items-center gap-2 text-sm"><IconHeartHandshake size={18} className="text-brand-primary" /> Care Credits</p>
+                <p className="font-display text-2xl font-semibold mt-2">{credits(sub.remaining_credits)}</p>
+                <p className="text-xs text-brand-ink/55">remaining to give residents{sub.care_credits ? ` · ${credits(sub.care_credits)} included in your plan` : ''}</p>
+                <Link to="/lgu/care-credits" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-brand-primary hover:underline">Manage Care Credits <IconChevronRight size={14} /></Link>
+              </section>
+
+              <section className="bg-brand-surface rounded-2xl shadow-sm p-5">
+                <p className="font-medium flex items-center gap-2 text-sm"><IconCalendarEvent size={18} className="text-brand-primary" /> Upcoming subscription</p>
+                {upcoming ? (
+                  <>
+                    <p className="font-semibold mt-2">{upcoming.plan_name}</p>
+                    <span className={`inline-block mt-1 text-xs font-medium px-2.5 py-0.5 rounded-full ${REQUEST_STATUS_META[upcoming.status].badge}`}>{REQUEST_STATUS_META[upcoming.status].label}</span>
+                    <p className="text-xs text-brand-ink/55 mt-2">{peso(upcoming.price)} · {credits(upcoming.care_credits)} Care Credits · {upcoming.validity_months} months</p>
+                    <p className="text-xs text-brand-ink/55">Activation: {activationText(upcoming)} · Payment: {PAYMENT_STATUS_LABEL[upcoming.payment_status]}</p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button onClick={() => { playClick(); setDetailRequestId(upcoming.request_id); }} onMouseEnter={playHover}
+                        className="interactive text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20">View Details</button>
+                      {['pending', 'approved'].includes(upcoming.status) && (
+                        <button onClick={() => cancelRequest(upcoming)} onMouseEnter={playHover}
+                          className="interactive text-xs font-medium px-3 py-1.5 rounded-full border border-red-300 text-red-600">Cancel Request</button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-sm text-brand-ink/55 mt-2">{running ? 'No renewal requested yet. Your current plan stays active until it ends.' : 'No upcoming subscription.'}</p>
+                )}
+              </section>
+            </div>
+          </div>
+        )}
+
+        {upcoming?.status === 'approved' && upcoming.payment_status === 'unpaid' && (
+          <Notice tone="sky">
+            Approved. Pay {peso(upcoming.price)} and send the payment reference from <button className="underline font-medium" onClick={() => setDetailRequestId(upcoming.request_id)}>View Details</button> so the admin can verify it and schedule your plan.
+          </Notice>
+        )}
+        {upcoming?.status === 'scheduled' && (
+          <Notice tone="teal">
+            Approved and paid. It will activate automatically {upcoming.expected_activation_at ? `on ${fmtDate(upcoming.expected_activation_at)}` : 'shortly'}. To cancel a paid request, contact the OpenUp admin.
+          </Notice>
+        )}
+        {!upcoming && subscription?.last_closed_request?.status === 'rejected' && (
+          <Notice tone="red">
+            Your request for the {subscription.last_closed_request.plan_name} was rejected on {fmtDate(subscription.last_closed_request.rejected_at)}.
+            Reason: {subscription.last_closed_request.rejection_reason}
+            {subscription.last_closed_request.rejection_remarks ? ` (${subscription.last_closed_request.rejection_remarks})` : ''}
+          </Notice>
+        )}
+
+        {/* ---------------- Plan cards ---------------- */}
+        <div role="radiogroup" aria-label="Subscription plans" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 pt-3 items-stretch">
+          {sortedPlans.map((p, i) => {
+            const isCurrent = sub?.plan_id === p.plan_id && running;
+            const isUpcoming = upcoming?.plan_id === p.plan_id;
+            const isSelected = selectedPlanId === p.plan_id;
+            const Icon = TIER_ICONS[Math.min(i, TIER_ICONS.length - 1)];
+            const open = () => { playClick(); setSelectedPlanId(p.plan_id); setPlanModal(p); };
+            return (
+              <div
+                key={p.plan_id}
+                role="radio"
+                aria-checked={isSelected}
+                aria-label={`${p.name}, ${peso(p.price)}`}
+                tabIndex={0}
+                onClick={open}
+                onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } }}
+                className={`relative flex flex-col cursor-pointer rounded-3xl border bg-brand-surface p-6 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${
+                  isCurrent ? 'border-emerald-300 ring-2 ring-emerald-400/40' : p.is_featured ? 'border-brand-primary ring-2 ring-brand-primary/20' : 'border-brand-ink/12'
+                } ${isSelected && !isCurrent ? 'ring-2 ring-brand-primary/40' : ''}`}
+              >
+                {p.is_featured && !isCurrent && (
+                  <span className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-brand-primary px-3 py-1 text-[11px] font-semibold text-white flex items-center gap-1"><IconStar size={11} /> Most popular</span>
+                )}
+                {isCurrent && (
+                  <span className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white">Current plan</span>
+                )}
+                <div className="flex items-center gap-3">
+                  <span className={`flex h-10 w-10 items-center justify-center rounded-2xl ${TIER_TONES[Math.min(i, TIER_TONES.length - 1)]}`}><Icon size={20} /></span>
+                  <div className="min-w-0">
+                    <p className="font-semibold">{p.name}</p>
+                    {bestValueId === p.plan_id && <span className="inline-block mt-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Best value · lowest cost per credit</span>}
+                  </div>
+                </div>
+                {p.description && <p className="text-xs text-brand-ink/60 mt-3">{p.description}</p>}
+
+                <p className="mt-4"><span className="font-display text-3xl font-semibold">{peso(p.price)}</span></p>
+                <p className="text-xs text-brand-ink/55">One payment · covers {p.validity_months} months · no automatic renewal</p>
+
+                <dl className="mt-4 space-y-2 text-sm">
+                  <div className="flex justify-between gap-2"><dt className="text-brand-ink/55">Care Credits</dt><dd className="font-semibold">{credits(p.care_credits)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-brand-ink/55">Cost per Care Credit</dt><dd className="font-semibold">{costPerCredit(p) != null ? `₱${costPerCredit(p).toLocaleString('en-PH', { maximumFractionDigits: 2 })}` : '—'}</dd></div>
+                  <div className="flex justify-between gap-2"><dt className="text-brand-ink/55">Valid for</dt><dd className="font-semibold">{p.validity_months} months</dd></div>
+                </dl>
+
+                <div className="mt-4 rounded-2xl bg-brand-bg/70 p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-ink/45">Approx. counseling sessions</p>
+                  {p.estimated_sessions != null ? (
+                    <>
+                      <p className="font-display text-2xl font-semibold mt-0.5">{p.estimated_sessions === 0 ? 'Less than 1' : `≈ ${p.estimated_sessions.toLocaleString()}`}</p>
+                      <p className="text-[11px] text-brand-ink/55">Estimate at the current ₱{Number(p.session_rate.average).toLocaleString()} average rate of {p.session_rate.count} verified psychologist{p.session_rate.count === 1 ? '' : 's'}. Actual rates vary.</p>
+                    </>
+                  ) : <p className="text-sm text-brand-ink/60 mt-1">Session estimate currently unavailable</p>}
+                </div>
+
+                {p.suggested_for && (
+                  <p className="mt-4 text-sm"><span className="text-[11px] font-semibold uppercase tracking-wide text-brand-ink/45 block">Suggested for</span>{p.suggested_for}</p>
+                )}
+
+                <ul className="mt-4 space-y-2 text-sm flex-1">
+                  {(p.features || []).map((f) => <li key={f} className="flex gap-2"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> {f}</li>)}
+                  <li className="flex gap-2 text-brand-ink/75"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> All {LGU_CORE_MODULES.length} core LGU modules</li>
+                </ul>
                 <div className="mt-5">
-                  <div className="flex justify-between text-xs text-brand-ink/55 mb-1">
-                    <span>{sub.days_remaining} of {sub.term_days} days left</span>
-                    <span>Expires {fmtShortDate(sub.expires_at)}</span>
-                  </div>
-                  <div className="h-2 bg-brand-ink/10 rounded-full overflow-hidden" role="progressbar" aria-valuenow={pctLeft} aria-valuemin={0} aria-valuemax={100}>
-                    <div className={`h-full rounded-full ${statusMeta.bar}`} style={{ width: `${pctLeft}%` }} />
-                  </div>
-                </div>
-              )}
-
-              {sub.display_status === 'expiring_soon' && (
-                <Notice tone="orange">
-                  Your subscription expires in {sub.days_remaining} day{sub.days_remaining === 1 ? '' : 's'}. Choose a plan below to submit your renewal request.
-                </Notice>
-              )}
-              {sub.status === 'expired' && (
-                <Notice tone="gray">
-                  This subscription expired on {fmtDate(sub.expires_at)}. New budget funding and Care Credit issuance are paused until a new
-                  subscription is approved, paid and activated. Your records, residents and previously issued Care Credits are kept.
-                </Notice>
-              )}
-              {sub.status === 'cancelled' && (
-                <Notice tone="red">This subscription was cancelled. Choose a plan below to request a new one.</Notice>
-              )}
-            </>
-          ) : (
-            <p className="text-sm text-brand-ink/50">No subscription yet -- choose a plan below to submit your first request.</p>
-          )}
-        </section>
-      )}
-
-      {/* ---------------- Upcoming subscription ---------------- */}
-      {sub && (
-        <section className="bg-brand-surface rounded-2xl shadow-sm p-6 mt-5">
-          <h2 className="font-display text-base font-semibold flex items-center gap-2 mb-3">
-            <IconCalendarEvent size={18} className="text-brand-primary" /> Upcoming Subscription
-          </h2>
-          {upcoming ? (
-            <>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold">{upcoming.plan_name}</p>
-                  <span className={`inline-block mt-1 text-xs font-medium px-2.5 py-0.5 rounded-full ${REQUEST_STATUS_META[upcoming.status].badge}`}>
-                    {REQUEST_STATUS_META[upcoming.status].label}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button onClick={() => { playClick(); setDetailRequestId(upcoming.request_id); }} onMouseEnter={playHover}
-                    className="interactive text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20">
-                    View Details
-                  </button>
-                  {['pending', 'approved'].includes(upcoming.status) && (
-                    <button onClick={() => cancelRequest(upcoming)} onMouseEnter={playHover}
-                      className="interactive text-xs font-medium px-3 py-1.5 rounded-full border border-red-300 text-red-600">
-                      Cancel Request
+                  {isUpcoming ? (
+                    <span className="block text-center text-sm font-medium px-3 py-2.5 rounded-full bg-teal-50 text-teal-700">{REQUEST_STATUS_META[upcoming.status].label}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); open(); }}
+                      onMouseEnter={playHover}
+                      disabled={Boolean(upcoming)}
+                      title={upcoming ? 'You already have an upcoming request' : undefined}
+                      className={`w-full rounded-full py-2.5 text-sm font-semibold disabled:opacity-45 ${isCurrent ? 'border border-brand-primary text-brand-primary hover:bg-brand-primary/5' : 'bg-brand-primary text-white hover:bg-brand-primary-dark'}`}
+                    >
+                      {isCurrent ? 'Renew this plan' : running ? 'Schedule Renewal' : 'Subscribe Now'}
                     </button>
                   )}
                 </div>
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-4">
-                <Stat label="Price" value={peso(upcoming.price)} />
-                <Stat label="Care Credits included" value={credits(upcoming.care_credits)} />
-                <Stat label="Duration" value={`${upcoming.validity_months} months`} />
-                <Stat label="Requested" value={fmtDate(upcoming.requested_at)} />
-                <Stat label="Expected activation" value={activationText(upcoming)} />
-                <Stat label="Payment" value={PAYMENT_STATUS_LABEL[upcoming.payment_status]} />
-              </div>
-              {upcoming.status === 'approved' && upcoming.payment_status === 'unpaid' && (
-                <Notice tone="sky">
-                  Approved. Pay {peso(upcoming.price)} and send the payment reference from <button className="underline font-medium" onClick={() => setDetailRequestId(upcoming.request_id)}>View Details</button> so the admin can verify it and schedule your plan.
-                </Notice>
-              )}
-              {upcoming.status === 'scheduled' && (
-                <Notice tone="teal">
-                  Approved and paid. It will activate automatically {upcoming.expected_activation_at ? `on ${fmtDate(upcoming.expected_activation_at)}` : 'shortly'}.
-                  To cancel a paid request, contact the OpenUp admin.
-                </Notice>
-              )}
-            </>
+            );
+          })}
+        </div>
+
+        {/* ---------------- Included in every plan ---------------- */}
+        {sortedPlans.length > 0 && (
+          <section className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
+            <p className="font-display text-lg font-semibold flex items-center gap-2"><IconShieldCheck size={20} className="text-brand-primary" /> Included in All LGU Plans</p>
+            <p className="text-sm text-brand-ink/60 mt-1">Every plan gives your barangay the same full platform. Plans differ only in Care Credits, duration and price.</p>
+            <ul className="mt-4 grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 text-sm">
+              {LGU_CORE_MODULES.map((m) => <li key={m} className="flex gap-2"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> {m}</li>)}
+            </ul>
+          </section>
+        )}
+
+        {/* ---------------- Comparison ---------------- */}
+        {sortedPlans.length > 0 && (
+          <div className="bg-brand-surface rounded-2xl shadow-sm overflow-hidden">
+            <p className="px-5 pt-5 font-display text-lg font-semibold">Compare plans</p>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] text-sm mt-3">
+                <thead>
+                  <tr className="border-b border-brand-ink/10 text-xs uppercase tracking-wide text-brand-ink/50">
+                    <th className="sticky left-0 bg-brand-surface px-5 py-3 text-left font-semibold">Feature</th>
+                    {sortedPlans.map((p) => <th key={p.plan_id} className={`px-4 py-3 text-center font-semibold ${sub?.plan_id === p.plan_id && running ? 'text-brand-primary' : ''}`}>{p.name}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  <CompareRow label="Subscription price" plans={sortedPlans} cell={(p) => peso(p.price)} />
+                  <CompareRow label="Care Credits" plans={sortedPlans} cell={(p) => credits(p.care_credits)} />
+                  <CompareRow label="Cost per Care Credit" plans={sortedPlans} cell={(p) => (costPerCredit(p) != null
+                    ? <span className={bestValueId === p.plan_id ? 'font-semibold text-amber-700' : ''}>₱{costPerCredit(p).toLocaleString('en-PH', { maximumFractionDigits: 2 })}{bestValueId === p.plan_id ? ' · best value' : ''}</span> : '—')} />
+                  <CompareRow label="Subscription validity" plans={sortedPlans} cell={(p) => `${p.validity_months} months`} />
+                  <CompareRow label="Estimated counseling sessions" plans={sortedPlans} cell={(p) => (p.estimated_sessions == null ? 'Unavailable' : p.estimated_sessions === 0 ? 'Less than 1' : `≈ ${p.estimated_sessions.toLocaleString()}`)} />
+                  {['All LGU core modules', 'Resident wellness monitoring', 'Risk alerts and case management', 'Reports and exports', 'AI wellness monitoring', 'Data governance'].map((row) => (
+                    <CompareRow key={row} label={row} plans={sortedPlans} cell={() => <IconCheck size={18} className="mx-auto text-emerald-600" aria-label="Included" />} />
+                  ))}
+                  {allFeatures.map((f) => (
+                    <CompareRow key={f} label={f} plans={sortedPlans} cell={(p) => ((p.features || []).includes(f)
+                      ? <IconCheck size={18} className="mx-auto text-emerald-600" aria-label="Included" />
+                      : <span className="text-xs text-brand-ink/35" aria-label="Not included">—</span>)} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* ---------------- History ---------------- */}
+        <section className="bg-brand-surface rounded-2xl shadow-sm p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <p className="font-medium flex items-center gap-2"><IconHistory size={18} className="text-brand-primary" /> Subscription history</p>
+            {history.length > 0 && (
+              <button onClick={() => setShowLog((v) => !v)} className="text-xs text-brand-primary font-medium">{showLog ? 'Hide activity log' : 'Show activity log'}</button>
+            )}
+          </div>
+          {requests.length === 0 ? (
+            <p className="text-sm text-brand-ink/50">No subscription requests yet.</p>
           ) : (
-            <>
-              <p className="text-sm text-brand-ink/50">
-                {running ? 'No renewal requested yet. Choose your next plan below -- your current plan stays active until it ends.' : 'No upcoming subscription.'}
-              </p>
-              {subscription?.last_closed_request?.status === 'rejected' && (
-                <Notice tone="red">
-                  Your request for the {subscription.last_closed_request.plan_name} was rejected on {fmtDate(subscription.last_closed_request.rejected_at)}.
-                  Reason: {subscription.last_closed_request.rejection_reason}
-                  {subscription.last_closed_request.rejection_remarks ? ` (${subscription.last_closed_request.rejection_remarks})` : ''}
-                </Notice>
-              )}
-            </>
+            <div className="overflow-x-auto -mx-5">
+              <table className="w-full text-sm min-w-[860px]">
+                <thead>
+                  <tr className="text-left text-xs text-brand-ink/50 border-b border-brand-ink/10">
+                    <th className="px-5 py-3 font-medium">Plan</th>
+                    <th className="px-4 py-3 font-medium">Price</th>
+                    <th className="px-4 py-3 font-medium">Care Credits issued</th>
+                    <th className="px-4 py-3 font-medium">Term</th>
+                    <th className="px-4 py-3 font-medium">Requested</th>
+                    <th className="px-4 py-3 font-medium">Approved</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-5 py-3" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {requests.map((r) => {
+                    const issued = issuanceByRequest.get(r.request_id);
+                    const m = REQUEST_STATUS_META[r.status];
+                    return (
+                      <tr key={r.request_id} className="border-b border-brand-ink/5 last:border-0">
+                        <td className="px-5 py-3 font-medium">{r.plan_name}</td>
+                        <td className="px-4 py-3 text-brand-ink/70">{peso(r.price)}</td>
+                        <td className="px-4 py-3 text-brand-ink/70">{issued ? credits(issued.amount) : '—'}</td>
+                        <td className="px-4 py-3 text-brand-ink/70 whitespace-nowrap">{r.period_start ? `${fmtShortDate(r.period_start)} – ${fmtShortDate(r.period_end)}` : '—'}</td>
+                        <td className="px-4 py-3 text-brand-ink/70 whitespace-nowrap">{fmtShortDate(r.requested_at)}</td>
+                        <td className="px-4 py-3 text-brand-ink/70 whitespace-nowrap">{fmtShortDate(r.approved_at)}</td>
+                        <td className="px-4 py-3">
+                          <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${m.badge}`}>{m.label}</span>
+                          {r.status === 'cancelled' && <span className="block text-[10px] text-brand-ink/45 mt-0.5">{fmtShortDate(r.cancelled_at)}</span>}
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          <button onClick={() => { playClick(); setDetailRequestId(r.request_id); }} className="text-xs font-medium text-brand-primary">Details</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {showLog && history.length > 0 && (
+            <div className="divide-y divide-brand-ink/5 mt-4 border-t border-brand-ink/10">
+              {history.map((h) => (
+                <div key={h.history_id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+                  <span className="text-brand-ink/70">
+                    {HISTORY_LABEL[h.action] || h.action}{h.plan_name ? ` — ${h.plan_name}` : ''}
+                    {h.care_credits && h.action === 'credits_issued' ? ` (${credits(h.care_credits)})` : ''}
+                    {h.note ? <span className="block text-xs text-brand-ink/45">{h.note}</span> : null}
+                  </span>
+                  <span className="text-xs text-brand-ink/40">{fmtShortDate(h.created_at)}</span>
+                </div>
+              ))}
+            </div>
           )}
         </section>
-      )}
-
-      {/* ---------------- Plans ---------------- */}
-      <h2 className="font-display text-base font-semibold mt-8 mb-3">Available Plans</h2>
-      <div role="radiogroup" aria-label="Subscription plans" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 pt-3 mb-8 items-stretch">
-        {plans.map((p) => {
-          const isCurrent = sub?.plan_id === p.plan_id && running;
-          const isUpcoming = upcoming?.plan_id === p.plan_id;
-          const isSelected = selectedPlanId === p.plan_id;
-          const open = () => { playClick(); setSelectedPlanId(p.plan_id); setPlanModal(p); };
-          return (
-            <div
-              key={p.plan_id}
-              role="radio"
-              aria-checked={isSelected}
-              aria-label={`${p.name}, ${peso(p.price)}`}
-              tabIndex={0}
-              onClick={open}
-              onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } }}
-              className={`plan-card relative h-full flex flex-col bg-brand-surface rounded-2xl p-5 ${p.is_featured ? 'is-featured' : ''} ${isSelected ? 'is-selected' : ''}`}
-            >
-              {p.is_featured && (
-                <span className="plan-badge absolute -top-3 left-1/2 whitespace-nowrap text-[10px] font-semibold px-3 py-1 rounded-full bg-brand-primary text-white flex items-center gap-1">
-                  <IconStar size={11} /> Most Popular
-                </span>
-              )}
-              {isSelected && <span className="absolute top-3 right-3 text-brand-primary" aria-hidden="true"><IconCircleCheckFilled size={20} /></span>}
-              <p className="text-sm font-semibold mt-1 pr-6">{p.name}</p>
-              <p className="text-xs text-brand-ink/50 mt-1 min-h-8">{p.description}</p>
-              <p className="text-lg font-semibold mt-2">{peso(p.price)}<span className="text-xs font-normal text-brand-ink/40"> /plan</span></p>
-              <p className="text-xs text-brand-ink/60 mt-1">{credits(p.care_credits)} Care Credits</p>
-              <p className="text-xs text-brand-ink/50">Valid for {p.validity_months} months</p>
-              {(p.features || []).length > 0 && (
-                <ul className="mt-3 space-y-1">
-                  {p.features.slice(0, 4).map((f) => (
-                    <li key={f} className="text-[11px] text-brand-ink/65 flex items-start gap-1.5"><IconCircleCheck size={13} className="text-brand-primary mt-px shrink-0" />{f}</li>
-                  ))}
-                </ul>
-              )}
-              <div className="mt-auto pt-4">
-                {isCurrent && !isUpcoming && (
-                  <p className="text-center text-[11px] font-medium text-emerald-700 mb-1.5">Your current plan</p>
-                )}
-                {isUpcoming ? (
-                  <span className="block text-center text-xs font-medium px-3 py-2 rounded-full bg-teal-50 text-teal-700">
-                    {REQUEST_STATUS_META[upcoming.status].label}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => { e.stopPropagation(); open(); }}
-                    onMouseEnter={playHover}
-                    disabled={Boolean(upcoming)}
-                    title={upcoming ? 'You already have an upcoming request' : undefined}
-                    className="plan-subscribe w-full text-xs font-medium px-3 py-2 rounded-full text-white disabled:opacity-50"
-                  >
-                    {running ? 'Schedule Renewal' : 'Subscribe Now'}
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })}
       </div>
-
-      {/* ---------------- History ---------------- */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <h2 className="font-display text-base font-semibold flex items-center gap-1.5"><IconHistory size={16} /> Subscription History</h2>
-        {history.length > 0 && (
-          <button onClick={() => setShowLog((v) => !v)} className="text-xs text-brand-primary font-medium">
-            {showLog ? 'Hide activity log' : 'Show activity log'}
-          </button>
-        )}
-      </div>
-      {requests.length === 0 ? (
-        <p className="text-sm text-brand-ink/50">No subscription requests yet.</p>
-      ) : (
-        <div className="bg-brand-surface rounded-2xl shadow-sm overflow-x-auto">
-          <table className="w-full text-sm min-w-[860px]">
-            <thead>
-              <tr className="text-left text-xs text-brand-ink/50 border-b border-brand-ink/10">
-                <th className="px-4 py-3 font-medium">Plan</th>
-                <th className="px-4 py-3 font-medium">Price</th>
-                <th className="px-4 py-3 font-medium">Care Credits issued</th>
-                <th className="px-4 py-3 font-medium">Term</th>
-                <th className="px-4 py-3 font-medium">Requested</th>
-                <th className="px-4 py-3 font-medium">Approved</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3" />
-              </tr>
-            </thead>
-            <tbody>
-              {requests.map((r) => {
-                const issued = issuanceByRequest.get(r.request_id);
-                const m = REQUEST_STATUS_META[r.status];
-                return (
-                  <tr key={r.request_id} className="border-b border-brand-ink/5 last:border-0">
-                    <td className="px-4 py-3 font-medium">{r.plan_name}</td>
-                    <td className="px-4 py-3 text-brand-ink/70">{peso(r.price)}</td>
-                    <td className="px-4 py-3 text-brand-ink/70">{issued ? credits(issued.amount) : '—'}</td>
-                    <td className="px-4 py-3 text-brand-ink/70 whitespace-nowrap">
-                      {r.period_start ? `${fmtShortDate(r.period_start)} – ${fmtShortDate(r.period_end)}` : '—'}
-                    </td>
-                    <td className="px-4 py-3 text-brand-ink/70 whitespace-nowrap">{fmtShortDate(r.requested_at)}</td>
-                    <td className="px-4 py-3 text-brand-ink/70 whitespace-nowrap">{fmtShortDate(r.approved_at)}</td>
-                    <td className="px-4 py-3">
-                      <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${m.badge}`}>{m.label}</span>
-                      {r.status === 'cancelled' && <span className="block text-[10px] text-brand-ink/45 mt-0.5">{fmtShortDate(r.cancelled_at)}</span>}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button onClick={() => { playClick(); setDetailRequestId(r.request_id); }} className="text-xs font-medium text-brand-primary">Details</button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {showLog && history.length > 0 && (
-        <div className="bg-brand-surface rounded-2xl shadow-sm divide-y divide-brand-ink/5 mt-4">
-          {history.map((h) => (
-            <div key={h.history_id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
-              <span className="text-brand-ink/70">
-                {HISTORY_LABEL[h.action] || h.action}{h.plan_name ? ` — ${h.plan_name}` : ''}
-                {h.care_credits && h.action === 'credits_issued' ? ` (${credits(h.care_credits)})` : ''}
-                {h.note ? <span className="block text-xs text-brand-ink/45">{h.note}</span> : null}
-              </span>
-              <span className="text-xs text-brand-ink/40">{fmtShortDate(h.created_at)}</span>
-            </div>
-          ))}
-        </div>
-      )}
 
       {planModal && (
         <PlanRequestModal
@@ -427,12 +479,24 @@ function LguSubscription() {
   );
 }
 
-function Stat({ label, value, strong, hint }) {
+const TIER_ICONS = [IconLeaf, IconSparkles, IconBuildingCommunity, IconCrown];
+const TIER_TONES = ['bg-brand-bg text-brand-primary', 'bg-brand-primary text-white', 'bg-sky-100 text-sky-700', 'bg-amber-100 text-amber-700'];
+
+function Tile({ label, value }) {
   return (
-    <div title={hint}>
-      <p className="text-[11px] uppercase tracking-wide text-brand-ink/45">{label}</p>
-      <p className={`text-sm mt-0.5 ${strong ? 'font-semibold' : 'font-medium'}`}>{value ?? '—'}</p>
+    <div className="rounded-xl bg-brand-bg/70 p-3">
+      <p className="text-xs text-brand-ink/50">{label}</p>
+      <p className="font-semibold mt-0.5">{value ?? '—'}</p>
     </div>
+  );
+}
+
+function CompareRow({ label, plans, cell }) {
+  return (
+    <tr className="border-b border-brand-ink/[0.06] last:border-0">
+      <td className="sticky left-0 bg-brand-surface px-5 py-2.5">{label}</td>
+      {plans.map((p) => <td key={p.plan_id} className="px-4 py-2.5 text-center">{cell(p)}</td>)}
+    </tr>
   );
 }
 

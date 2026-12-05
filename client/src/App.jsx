@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { syncPreferencesFromServer } from './utils/preferences';
 import Settings from './pages/Settings';
+import ResidentSubscription from './pages/ResidentSubscription';
 import MaintenanceBanner from './components/MaintenanceBanner';
 import PrivacyConsentGate from './components/PrivacyConsentGate';
 import ConfirmHost from './components/ConfirmHost';
@@ -32,7 +33,6 @@ import PsychologistGroupSessions from './pages/PsychologistGroupSessions';
 import PsychologistNotes from './pages/PsychologistNotes';
 import PsychologistSchedule from './pages/PsychologistSchedule';
 import PsychologistReports from './pages/PsychologistReports';
-import PsychologistProfile from './pages/PsychologistProfile';
 import AdminHome from './pages/AdminHome';
 import AdminLguAccounts from './pages/AdminLguAccounts';
 import AdminSubscriptions from './pages/AdminSubscriptions';
@@ -62,7 +62,6 @@ import LguPsychologistDirectory from './pages/LguPsychologistDirectory';
 import LguProfile from './pages/LguProfile';
 import Messages from './pages/Messages';
 import PaymentResult from './pages/PaymentResult';
-import Profile from './pages/Profile';
 import Resources from './pages/Resources';
 import ResourceCategory from './pages/ResourceCategory';
 import ResourceReader from './pages/ResourceReader';
@@ -124,7 +123,8 @@ function App() {
       <Route path="/psychologist/resources" element={<PsychologistResources />} />
       <Route path="/psychologist/schedule" element={<PsychologistSchedule />} />
       <Route path="/psychologist/reports" element={<PsychologistReports />} />
-      <Route path="/psychologist/profile" element={<PsychologistProfile />} />
+      {/* Profile now lives in Settings > My Profile (the sidebar's "Profile"). */}
+      <Route path="/psychologist/profile" element={<Navigate to="/settings" replace />} />
       <Route path="/admin/dashboard" element={<AdminHome />} />
       <Route path="/admin/lgu-accounts" element={<AdminLguAccounts />} />
       <Route path="/admin/subscriptions" element={<AdminSubscriptions />} />
@@ -156,13 +156,14 @@ function App() {
       <Route path="/messages" element={<Messages />} />
       <Route path="/anonymous-chat" element={<Navigate to="/messages" replace />} />
       <Route path="/payment/result" element={<PaymentResult />} />
-      <Route path="/profile" element={<Profile />} />
+      <Route path="/profile" element={<Navigate to="/settings" replace />} />
       <Route path="/resources" element={<Resources />} />
       <Route path="/resources/c/:slug" element={<ResourceCategory />} />
       <Route path="/resources/r/:key" element={<ResourceReader />} />
       <Route path="/community" element={<Community />} />
       <Route path="/notifications" element={<Notifications />} />
       <Route path="/settings" element={<Settings />} />
+      <Route path="/resident/subscription" element={<ResidentSubscription />} />
       </Routes>
       </PrivacyConsentGate>
     </>

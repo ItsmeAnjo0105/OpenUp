@@ -6,6 +6,7 @@ import {
 } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
+import ResidentPlansAdmin from '../components/ResidentPlansAdmin';
 import ConfirmDialog from '../components/ConfirmDialog';
 import SubscriptionPlanModal from '../components/SubscriptionPlanModal';
 import BarangaySubscriptionModal from '../components/BarangaySubscriptionModal';
@@ -478,6 +479,7 @@ function AdminSubscriptions() {
       )}
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
+      <ResidentPlansAdmin />
     </AdminLayout>
   );
 }

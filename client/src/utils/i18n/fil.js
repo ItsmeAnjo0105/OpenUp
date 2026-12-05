@@ -348,6 +348,10 @@ const fil = {
   'Start {month} Check-In': 'Simulan ang Check-In para sa {month}',
   'Questions from the DASS-21 (Lovibond & Lovibond, 1995), a public-domain screening questionnaire. Scoring follows the official manual.': 'Mga tanong mula sa DASS-21 (Lovibond & Lovibond, 1995), isang public-domain na screening questionnaire. Ang pag-score ay batay sa opisyal na manwal.',
 
+  'Subscription Plans': 'Mga Plano ng Subscription',
+
+  'Back to Profile': 'Bumalik sa Profile',
+
   // ---- dates
   'Today': 'Ngayon',
   'Checked in on {n} of 7 days': 'Nag-check in sa {n} sa 7 araw',

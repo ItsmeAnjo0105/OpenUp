@@ -14,6 +14,7 @@ function SubscriptionPlanModal({ plan, onClose, onSaved }) {
     validity_months: plan?.validity_months ?? 12,
     is_featured: plan?.is_featured || false,
     features: (plan?.features || []).join('\n'),
+    suggested_for: plan?.suggested_for || '',
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -109,13 +110,21 @@ function SubscriptionPlanModal({ plan, onClose, onSaved }) {
             />
           </div>
           <div>
-            <label className="text-xs font-medium text-brand-ink/60 block mb-1">Included benefits (one per line, optional)</label>
+            <label className="text-xs font-medium text-brand-ink/60 block mb-1">Suggested for (optional)</label>
+            <input
+              maxLength={120} value={form.suggested_for} onChange={(e) => setField('suggested_for', e.target.value)}
+              placeholder="e.g. Small barangays with limited consultation needs"
+              className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-brand-ink/60 block mb-1">Extra plan benefits (one per line, optional)</label>
             <textarea
               rows={3} value={form.features} onChange={(e) => setField('features', e.target.value)}
               placeholder={'e.g. Priority psychologist matching\nQuarterly wellness report'}
               className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm resize-none"
             />
-            <p className="text-[11px] text-brand-ink/45 mt-1">Shown on the barangay plan cards. Care Credits and duration are listed automatically.</p>
+            <p className="text-[11px] text-brand-ink/45 mt-1">Shown on the barangay plan cards. Care Credits, duration, the session estimate and the core LGU modules included in every plan are listed automatically — add only benefits specific to this plan.</p>
           </div>
           <label className="flex items-center gap-2 text-sm text-brand-ink/70">
             <input

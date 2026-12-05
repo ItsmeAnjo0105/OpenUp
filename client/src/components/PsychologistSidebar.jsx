@@ -24,8 +24,7 @@ const groups = [
   ] },
   { key: 'account', label: 'Account', items: [
     item('Notifications', '/notifications', '🔔', 'bg-yellow-400/20'),
-    item('Profile', '/psychologist/profile', '👤', 'bg-fuchsia-400/20'),
-    item('Settings', '/settings', '⚙️', 'bg-slate-400/20'),
+    item('Profile', '/settings', '👤', 'bg-fuchsia-400/20'),
   ] },
 ];
 

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import PsychologistLayout from '../components/PsychologistLayout';
 import { API_URL, authHeader } from '../config';
+import { loadJitsi, callConfig, JITSI_DOMAIN } from '../utils/jitsi';
 
 function GroupSession() {
   const { groupSessionId } = useParams();
@@ -15,19 +16,22 @@ function GroupSession() {
     let disposed = false;
     // The server only issues a room token to the host or a registered resident,
     // while the room is open (15 min before the start until 3 h after).
-    fetch(`${API_URL}/group-session-token/${groupSessionId}`, { headers: authHeader() })
-      .then((res) => res.json().then((body) => ({ ok: res.ok, body })))
-      .then(({ ok, body }) => {
+    Promise.all([
+      fetch(`${API_URL}/group-session-token/${groupSessionId}`, { headers: authHeader() })
+        .then((res) => res.json().then((body) => ({ ok: res.ok, body }))),
+      loadJitsi().catch((e) => e),
+    ])
+      .then(([{ ok, body }, JitsiAPI]) => {
         if (disposed) return;
         if (!ok) { setError(body?.error || 'This room is not available.'); return; }
-        api = new window.JitsiMeetExternalAPI('8x8.vc', {
+        if (JitsiAPI instanceof Error) { setError(JitsiAPI.message); return; }
+        api = new JitsiAPI(JITSI_DOMAIN, {
           roomName: body.room,
           jwt: body.token,
           parentNode: jitsiContainerRef.current,
           width: '100%',
           height: 500,
-          configOverwrite: { disableVideo: true, startWithVideoMuted: true, startWithAudioMuted: false, startAudioOnly: true, prejoinPageEnabled: false },
-          interfaceConfigOverwrite: { TOOLBAR_BUTTONS: ['microphone', 'hangup', 'chat'] },
+          ...callConfig({ chat: true }),
         });
       })
       .catch(() => { if (!disposed) setError('Could not reach the server.'); });

@@ -348,6 +348,10 @@ const ceb = {
   'Start {month} Check-In': 'Sugdi ang Check-In para sa {month}',
   'Questions from the DASS-21 (Lovibond & Lovibond, 1995), a public-domain screening questionnaire. Scoring follows the official manual.': 'Mga pangutana gikan sa DASS-21 (Lovibond & Lovibond, 1995), usa ka public-domain nga screening questionnaire. Ang pag-score sumala sa opisyal nga manwal.',
 
+  'Subscription Plans': 'Mga Plano sa Subscription',
+
+  'Back to Profile': 'Balik sa Profile',
+
   // ---- dates
   'Today': 'Karon',
   'Checked in on {n} of 7 days': 'Nag-check in sa {n} sa 7 ka adlaw',

@@ -10,6 +10,8 @@ import Layout from '../components/Layout';
 import PsychologistLayout from '../components/PsychologistLayout';
 import LguLayout from '../components/LguLayout';
 import AdminLayout from '../components/AdminLayout';
+import Profile from './Profile';
+import PsychologistProfile from './PsychologistProfile';
 import { API_URL } from '../config';
 import { useT, tr } from '../utils/i18n';
 import { usePreferences, savePreferences, LANGUAGES } from '../utils/preferences';
@@ -579,7 +581,9 @@ function Settings() {
   const Shell = SHELL[role];
   const go = (key) => setParams({ section: key }, { replace: false });
   const content = useMemo(() => ({
-    profile: <ProfileSection account={account} role={role} />,
+    // Residents and psychologists edit their full profile right here (the
+    // sidebar's "Profile" opens this page); LGU and admin see a summary.
+    profile: role === 'resident' ? <Profile /> : role === 'psychologist' ? <PsychologistProfile /> : <ProfileSection account={account} role={role} />,
     language: <LanguageSection />,
     appearance: <AppearanceSection />,
     notifications: <NotificationsSection />,

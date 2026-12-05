@@ -30,8 +30,8 @@ const groups = [
   ] },
   { key: 'account', label: 'Account', items: [
     item('Notifications', '/notifications', '🔔', 'bg-yellow-400/20'),
-    item('Profile', '/profile', '👤', 'bg-fuchsia-400/20'),
-    item('Settings', '/settings', '⚙️', 'bg-slate-400/20'),
+    item('Subscription Plans', '/resident/subscription', '💎', 'bg-sky-400/20'),
+    item('Profile', '/settings', '👤', 'bg-fuchsia-400/20'),
   ] },
 ];
 // Resource categories and articles keep "Resources" highlighted.

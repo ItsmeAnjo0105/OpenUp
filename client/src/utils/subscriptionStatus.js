@@ -88,3 +88,33 @@ export function activationText(request) {
   if (request.expected_activation_at) return fmtDate(request.expected_activation_at);
   return 'As soon as approved and payment is verified';
 }
+
+// Core LGU modules every subscribed barangay can use, whatever the plan (no
+// module is restricted by plan). Shown on every plan card and in the comparison.
+export const LGU_CORE_MODULES = [
+  'Resident Wellness Monitoring',
+  'Mental Health Heatmap',
+  'Barangay Risk Alerts and Case Management',
+  'Resident Management',
+  'Care Credit Issuance',
+  'Psychologist Directory',
+  'Accomplishment and Funding Reports',
+  'Resource Allocation Monitoring',
+  'PDF and CSV Report Exports',
+  'AI Effectiveness Tracker',
+  'Community Wellness Index',
+  'Data Governance and Privacy Management',
+];
+
+// Pesos per Care Credit (a plan's credits are budget at 1 credit = PHP 1, so
+// for current plans this is the price paid per peso of Care Credit budget).
+export const costPerCredit = (p) => (Number(p.care_credits) > 0 ? Number(p.price) / Number(p.care_credits) : null);
+
+// "Best value": the single plan with the lowest cost per Care Credit (no badge on a tie).
+export function bestValuePlanId(plans) {
+  const priced = plans.map((p) => ({ id: p.plan_id, c: costPerCredit(p) })).filter((x) => x.c != null);
+  if (priced.length < 2) return null;
+  const min = Math.min(...priced.map((x) => x.c));
+  const winners = priced.filter((x) => Math.abs(x.c - min) < 1e-9);
+  return winners.length === 1 ? winners[0].id : null;
+}

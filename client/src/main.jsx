@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import './index.css';
 import App from './App.jsx';
+import './utils/preferences'; // applies the saved theme/language before the first render
 import { API_URL } from './config';
 
 // Every request to OpenUp's own server carries the user's login, so the server

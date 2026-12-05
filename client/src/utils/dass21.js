@@ -1,3 +1,5 @@
+import { tr, dateLocale } from './i18n';
+
 // DASS-21 -- Depression Anxiety Stress Scales, 21-item version
 // Lovibond, S.H. & Lovibond, P.F. (1995). Manual for the Depression Anxiety
 // Stress Scales (2nd ed.). Sydney: Psychology Foundation. The questionnaire is
@@ -77,13 +79,13 @@ export const CUTOFFS = {
 
 // Plain-language meaning of each level. Never a diagnosis or a label.
 export function explain(scale, severity) {
-  const area = { depression: 'low mood', anxiety: 'anxious feelings', stress: 'stress and tension' }[scale];
+  const area = tr({ depression: 'low mood', anxiety: 'anxious feelings', stress: 'stress and tension' }[scale]);
   switch (severity) {
-    case 'normal': return `Your answers suggest ${area} has been within the usual range this past week.`;
-    case 'mild': return `Your answers suggest some ${area} this past week — a little more than usual. Small self-care steps can help.`;
-    case 'moderate': return `Your answers suggest a noticeable level of ${area} this past week. It’s worth paying attention to, and support can help.`;
-    case 'severe': return `Your answers suggest a high level of ${area} this past week. Talking with a psychologist could really help.`;
-    default: return `Your answers suggest a very high level of ${area} this past week. Please consider reaching out for support — you don’t have to manage this alone.`;
+    case 'normal': return tr('Your answers suggest {area} has been within the usual range this past week.', { area });
+    case 'mild': return tr('Your answers suggest some {area} this past week — a little more than usual. Small self-care steps can help.', { area });
+    case 'moderate': return tr('Your answers suggest a noticeable level of {area} this past week. It’s worth paying attention to, and support can help.', { area });
+    case 'severe': return tr('Your answers suggest a high level of {area} this past week. Talking with a psychologist could really help.', { area });
+    default: return tr('Your answers suggest a very high level of {area} this past week. Please consider reaching out for support — you don’t have to manage this alone.', { area });
   }
 }
 
@@ -121,5 +123,5 @@ export const RECOMMENDATIONS = {
   },
 };
 
-export const fmtMonth = (period) => new Date(`${period}-15T12:00:00+08:00`).toLocaleDateString('en-PH', { month: 'long', year: 'numeric', timeZone: 'Asia/Manila' });
-export const fmtShortMonth = (period) => new Date(`${period}-15T12:00:00+08:00`).toLocaleDateString('en-PH', { month: 'short', year: '2-digit', timeZone: 'Asia/Manila' });
+export const fmtMonth = (period) => new Date(`${period}-15T12:00:00+08:00`).toLocaleDateString(dateLocale(), { month: 'long', year: 'numeric', timeZone: 'Asia/Manila' });
+export const fmtShortMonth = (period) => new Date(`${period}-15T12:00:00+08:00`).toLocaleDateString(dateLocale(), { month: 'short', year: '2-digit', timeZone: 'Asia/Manila' });

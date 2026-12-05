@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
+import { useT } from '../utils/i18n';
 import { deriveStatus, STATUS_META } from '../utils/appointmentStatus';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmotionPicker from '../components/EmotionPicker';
@@ -11,6 +12,7 @@ import { IconArrowRight, IconCalendarEvent } from '@tabler/icons-react';
 import { API_URL } from '../config';
 
 function Dashboard() {
+  const t = useT();
   const navigate = useNavigate();
   const [bookings, setBookings] = useState([]);
   const [moodEntries, setMoodEntries] = useState([]);
@@ -98,10 +100,10 @@ function Dashboard() {
 
   const confirmCancelBooking = (bookingId) => {
     setConfirmDialog({
-      title: 'Cancel Appointment',
-      message: 'The psychologist will be notified and the time slot will be released. Any Care Credit or payment tied to it will be released.',
-      question: 'Are you sure you want to cancel this appointment?',
-      cancelLabel: 'Keep Appointment', confirmLabel: 'Yes, Cancel Appointment', tone: 'warning',
+      title: t('Cancel Appointment'),
+      message: t('The psychologist will be notified and the time slot will be released. Any Care Credit or payment tied to it will be released.'),
+      question: t('Are you sure you want to cancel this appointment?'),
+      cancelLabel: t('Keep Appointment'), confirmLabel: t('Yes, Cancel Appointment'), tone: 'warning',
       onConfirm: () => handleCancelBooking(bookingId),
     });
   };
@@ -174,12 +176,12 @@ function Dashboard() {
       <div className="max-w-5xl mx-auto grid lg:grid-cols-[1fr_280px] gap-6 items-start">
         <div className="max-w-2xl space-y-6">
         <div>
-          <h1 className="font-display text-2xl font-semibold">Hi, {firstName} 🌿</h1>
-          <p className="text-brand-ink/60 text-sm">How are you feeling today?</p>
+          <h1 className="font-display text-2xl font-semibold">{t('Hi, {name}', { name: firstName })} 🌿</h1>
+          <p className="text-brand-ink/60 text-sm">{t('How are you feeling today?')}</p>
         </div>
 
         <div className="bg-brand-primary rounded-2xl p-6">
-          <p className="text-white font-medium mb-4">How are you right now?</p>
+          <p className="text-white font-medium mb-4">{t('How are you right now?')}</p>
           <EmotionPicker
             selectedLabel={todayEntry?.mood_label}
             onPick={handleLogMood}
@@ -194,11 +196,11 @@ function Dashboard() {
           className="flex items-center justify-between bg-brand-primary/10 rounded-2xl p-5 hover:bg-brand-primary/15 transition-colors"
         >
           <div>
-            <p className="font-medium text-sm">Not sure how you feel?</p>
-            <p className="text-brand-ink/60 text-sm">Take a quick assessment</p>
+            <p className="font-medium text-sm">{t('Not sure how you feel?')}</p>
+            <p className="text-brand-ink/60 text-sm">{t('Take your monthly wellness check-in')}</p>
           </div>
           <span className="bg-brand-primary text-white text-sm font-medium px-4 py-2 rounded-full">
-            Start
+            {t('Start')}
           </span>
         </Link>
 
@@ -208,21 +210,21 @@ function Dashboard() {
             className="bg-brand-surface rounded-2xl shadow-sm p-4 flex flex-col items-center gap-2 hover:shadow-md transition-shadow"
           >
             <span className="text-2xl">💬</span>
-            <span className="text-sm font-medium">Talk</span>
+            <span className="text-sm font-medium">{t('Talk')}</span>
           </Link>
           <Link
             to="/booking"
             className="bg-brand-surface rounded-2xl shadow-sm p-4 flex flex-col items-center gap-2 hover:shadow-md transition-shadow"
           >
             <span className="text-2xl">📅</span>
-            <span className="text-sm font-medium">Book</span>
+            <span className="text-sm font-medium">{t('Book')}</span>
           </Link>
           <Link
             to="/voice-journal"
             className="bg-brand-surface rounded-2xl shadow-sm p-4 flex flex-col items-center gap-2 hover:shadow-md transition-shadow"
           >
             <span className="text-2xl">🎙️</span>
-            <span className="text-sm font-medium">Journal</span>
+            <span className="text-sm font-medium">{t('Journal')}</span>
           </Link>
         </div>
 
@@ -238,7 +240,7 @@ function Dashboard() {
               </span>
               <div>
                 <p className="text-white font-medium text-sm">
-                  {nextSession.Psychologist?.User?.name || 'Your psychologist'}
+                  {nextSession.Psychologist?.User?.name || t('Your psychologist')}
                 </p>
                 <p className="text-white/70 text-sm">
                   {new Date(nextSession.schedule).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })}
@@ -249,7 +251,7 @@ function Dashboard() {
               to={`/session/${nextSession.booking_id}`}
               className="bg-white text-brand-primary text-sm font-medium px-5 py-2 rounded-full hover:bg-white/90"
             >
-              Join
+              {t('Join')}
             </Link>
           </div>
         )}
@@ -257,12 +259,12 @@ function Dashboard() {
         {bookings.length > 0 && (
           <div className="bg-brand-surface rounded-2xl shadow-sm p-6">
             <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
-              <p className="font-display text-lg font-semibold flex items-center gap-2"><IconCalendarEvent size={20} className="text-brand-primary" /> Your sessions</p>
+              <p className="font-display text-lg font-semibold flex items-center gap-2"><IconCalendarEvent size={20} className="text-brand-primary" /> {t('Your sessions')}</p>
               <div className="inline-flex rounded-full bg-brand-bg p-1" role="tablist">
                 {[['upcoming', 'Upcoming', shownUpcoming.length], ['past', 'Past', past.length]].map(([k, l, n]) => (
                   <button key={k} type="button" role="tab" aria-selected={sessionTab === k} onClick={() => setSessionTab(k)}
                     className={`text-xs font-medium px-3.5 py-1.5 rounded-full transition-colors ${sessionTab === k ? 'bg-white shadow-sm text-brand-ink' : 'text-brand-ink/55 hover:text-brand-ink'}`}>
-                    {l} <span className="text-brand-ink/40">{n}</span>
+                    {t(l)} <span className="text-brand-ink/40">{n}</span>
                   </button>
                 ))}
               </div>
@@ -270,8 +272,8 @@ function Dashboard() {
             {bookingActionError && <p className="text-sm text-red-600 mb-3">{bookingActionError}</p>}
             {sessionList.length === 0 ? (
               <p className="text-sm text-brand-ink/55 py-3">
-                {sessionTab === 'upcoming' ? (nextSession ? 'No other upcoming sessions.' : 'No upcoming sessions.') : 'No past sessions yet.'}
-                {sessionTab === 'upcoming' && <> <Link to="/booking" className="font-medium text-brand-primary hover:underline">Book a session</Link></>}
+                {t(sessionTab === 'upcoming' ? (nextSession ? 'No other upcoming sessions.' : 'No upcoming sessions.') : 'No past sessions yet.')}
+                {sessionTab === 'upcoming' && <> <Link to="/booking" className="font-medium text-brand-primary hover:underline">{t('Book a session')}</Link></>}
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -293,7 +295,7 @@ function Dashboard() {
                           </p>
                           <p className="text-xs text-brand-ink/60 mt-0.5 flex items-center gap-1.5 flex-wrap">
                             <span>{new Date(b.schedule).toLocaleString('en-PH', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}{sessionTab === 'past' ? `, ${new Date(b.schedule).getFullYear()}` : ''}</span>
-                            <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${STATUS_META[deriveStatus(b)]?.dot || 'bg-slate-400'}`} />{STATUS_META[deriveStatus(b)]?.label || b.status}</span>
+                            <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${STATUS_META[deriveStatus(b)]?.dot || 'bg-slate-400'}`} />{t(STATUS_META[deriveStatus(b)]?.label || b.status)}</span>
                           </p>
                         </div>
                       </div>
@@ -303,12 +305,12 @@ function Dashboard() {
                             to={`/appointments?id=${b.booking_id}`}
                             className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white"
                           >
-                            Pay ₱{Number(payment.amount).toLocaleString()}
+                            {t('Pay')} ₱{Number(payment.amount).toLocaleString()}
                           </Link>
                         )}
                         {isPaid && (
                           <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-green-100 text-green-700">
-                            Paid
+                            {t('Paid')}
                           </span>
                         )}
                         {canManage && (
@@ -320,14 +322,14 @@ function Dashboard() {
                               }}
                               className="text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 hover:bg-brand-primary/5 hover:border-brand-primary/40 transition-colors"
                             >
-                              Reschedule
+                              {t('Reschedule')}
                             </button>
                             {!isPaid && (
                               <button
                                 onClick={() => confirmCancelBooking(b.booking_id)}
                                 className="text-xs font-medium px-3 py-1.5 rounded-full border border-red-300 text-red-600 hover:bg-red-50 transition-colors"
                               >
-                                Cancel
+                                {t('Cancel')}
                               </button>
                             )}
                           </>
@@ -348,13 +350,13 @@ function Dashboard() {
                           disabled={!rescheduleValue}
                           className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
                         >
-                          Confirm new time
+                          {t('Confirm new time')}
                         </button>
                       </div>
                     )}
                     {reschedulingId === b.booking_id && b.status === 'confirmed' && (
                       <p className="text-xs text-brand-ink/50 mt-2">
-                        Your session stays confirmed and paid -- only the time changes.
+                        {t('Your session stays confirmed and paid — only the time changes.')}
                       </p>
                     )}
                   </div>
@@ -363,7 +365,7 @@ function Dashboard() {
               </div>
             )}
             <Link to="/appointments" className="mt-4 flex items-center justify-center gap-1.5 text-sm font-medium text-brand-primary rounded-full py-2 hover:bg-brand-primary/5 transition-colors">
-              {sessionList.length > 3 ? `View all ${sessionList.length} ${sessionTab} sessions` : 'Open My Appointments'} <IconArrowRight size={15} />
+              {sessionList.length > 3 ? t('View all {count} sessions', { count: sessionList.length }) : t('Open My Appointments')} <IconArrowRight size={15} />
             </Link>
           </div>
         )}

@@ -4,6 +4,7 @@ import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 import SidebarNav from './SidebarNav';
+import { useT } from '../utils/i18n';
 
 const item = (label, path, icon, color) => ({ label, path, icon, color });
 const groups = [
@@ -28,11 +29,13 @@ const groups = [
     item('AI Effectiveness Tracker', '/lgu/ai-effectiveness', '🤖', 'bg-rose-400/20'),
     item('Data Governance & Consent', '/lgu/data-governance', '🔒', 'bg-orange-400/20'),
     item('Notifications', '/notifications', '🔔', 'bg-fuchsia-400/20'),
+    item('Settings', '/settings', '⚙️', 'bg-slate-400/20'),
   ] },
 ];
 
 function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
   const navigate = useNavigate();
+  const t = useT();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
   const unreadCount = useUnreadCount();
 
@@ -53,7 +56,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
 
   return (
     <aside
-      className={`${collapsed ? 'w-20' : 'w-64'} min-h-screen overflow-hidden flex flex-col text-white
+      className={`${collapsed ? 'w-20' : 'w-64'} min-h-screen overflow-hidden flex flex-col text-white keep-palette
         fixed left-0 top-0 h-full z-50 transition-[transform,width] duration-300
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
         md:translate-x-0 md:relative`}
@@ -79,7 +82,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
           {!collapsed && (
             <div className="min-w-0">
               <p className="font-display text-lg font-bold leading-tight truncate">OpenUp</p>
-              <p className="text-[10px] text-white/50 leading-tight truncate">For Barangays</p>
+              <p className="text-[10px] text-white/50 leading-tight truncate">{t('For Barangays')}</p>
             </div>
           )}
         </Link>
@@ -87,7 +90,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
           onClick={() => { playClick(); toggleCollapsed(); }}
           onMouseEnter={playHover}
           className="interactive hidden md:flex text-white/40 hover:text-white/80 text-sm mt-1 shrink-0"
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={collapsed ? t('Expand sidebar') : t('Collapse sidebar')}
         >
           {collapsed ? '»' : '«'}
         </button>
@@ -108,7 +111,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
             onMouseEnter={playHover}
             onClick={playClick}
             className="interactive flex justify-center mb-2"
-            title="Profile"
+            title={t('Profile')}
           >
             <span className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-xs font-semibold">
               {initials}
@@ -116,7 +119,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
           </Link>
         ) : (
           <>
-            <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">Account</p>
+            <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">{t('Account')}</p>
             <Link
               to="/lgu/profile"
               onMouseEnter={playHover}
@@ -128,7 +131,7 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
               </span>
               <div className="min-w-0">
                 <p className="text-sm font-medium truncate">{user.name}</p>
-                <p className="text-[11px] text-white/50 truncate">LGU / Barangay</p>
+                <p className="text-[11px] text-white/50 truncate">{t('LGU / Barangay')}</p>
               </div>
             </Link>
           </>
@@ -139,10 +142,10 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
           className={`interactive-nav w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium text-white/70 hover:bg-white/5 hover:text-white transition-colors ${
             collapsed ? 'justify-center' : ''
           }`}
-          title={collapsed ? 'Log out' : undefined}
+          title={collapsed ? t('Log out') : undefined}
         >
           <span>⏻</span>
-          {!collapsed && <span>Log out</span>}
+          {!collapsed && <span>{t('Log out')}</span>}
         </button>
       </div>
     </aside>

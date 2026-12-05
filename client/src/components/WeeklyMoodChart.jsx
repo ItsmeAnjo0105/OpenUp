@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
 import { IconArrowRight, IconTrendingUp, IconTrendingDown, IconMinus } from '@tabler/icons-react';
 import { emojiForEntry, labelForEntry, LEVEL_FALLBACK_EMOJI, LEVEL_FALLBACK_LABEL } from '../utils/emotions';
+import { useT, tr, dateLocale } from '../utils/i18n';
 
 // The last 7 days of mood check-ins (1 = low ... 5 = calm). Mood is a scale with
 // a direction, so colour runs warm (low) -> neutral gray (okay) -> green (good),
@@ -18,7 +19,7 @@ function buildWeek(entries, offsetDays = 0) {
     const entry = entries.find((e) => e.entry_date === key(d));
     return {
       date: d,
-      label: i === 6 && !offsetDays ? 'Today' : d.toLocaleDateString('en-PH', { weekday: 'short', timeZone: 'UTC' }),
+      label: i === 6 && !offsetDays ? tr('Today') : d.toLocaleDateString(dateLocale(), { weekday: 'short', timeZone: 'UTC' }),
       sub: String(d.getUTCDate()),
       mood: entry ? entry.mood_level : null,
       empty: entry ? null : 0.35, // a faint stub so a missed day reads as "no check-in", not "zero"
@@ -44,15 +45,16 @@ function TipContent({ active, payload }) {
   const d = payload[0].payload;
   return (
     <div className="rounded-xl bg-white shadow-lg border border-brand-ink/10 px-3 py-2 text-sm">
-      <p className="text-xs text-brand-ink/50">{d.date.toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })}</p>
+      <p className="text-xs text-brand-ink/50">{d.date.toLocaleDateString(dateLocale(), { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })}</p>
       {d.mood ? (
         <p className="font-medium mt-0.5"><span className="mr-1">{d.emoji}</span>{d.name} <span className="text-brand-ink/45 font-normal">· {d.mood}/5</span></p>
-      ) : <p className="text-brand-ink/55 mt-0.5">No check-in</p>}
+      ) : <p className="text-brand-ink/55 mt-0.5">{tr('No check-in')}</p>}
     </div>
   );
 }
 
 function WeeklyMoodChart({ entries }) {
+  const t = useT();
   const week = buildWeek(entries);
   const prev = buildWeek(entries, 7);
   const logged = week.filter((d) => d.mood);
@@ -79,8 +81,8 @@ function WeeklyMoodChart({ entries }) {
     <div className="bg-brand-surface rounded-2xl shadow-sm p-6">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <p className="font-display text-lg font-semibold">Your mood this week</p>
-          <p className="text-sm text-brand-ink/55">Checked in on {logged.length} of 7 days</p>
+          <p className="font-display text-lg font-semibold">{t('Your mood this week')}</p>
+          <p className="text-sm text-brand-ink/55">{t('Checked in on {n} of 7 days', { n: logged.length })}</p>
         </div>
         <Link to="/mood-tracker" className="inline-flex items-center gap-1 text-sm font-medium text-brand-primary rounded-full px-3 py-1.5 hover:bg-brand-primary/10 transition-colors">
           Mood Tracker <IconArrowRight size={15} />
@@ -94,7 +96,7 @@ function WeeklyMoodChart({ entries }) {
             <p className="text-sm font-semibold mt-0.5">{commonEmoji} {common?.[0]}</p>
           </div>
           <div className="rounded-xl bg-brand-bg px-3.5 py-2.5">
-            <p className="text-[11px] uppercase tracking-wide text-brand-ink/45 font-medium">Overall</p>
+            <p className="text-[11px] uppercase tracking-wide text-brand-ink/45 font-medium">{t('Overall')}</p>
             <p className="text-sm font-semibold mt-0.5">{LEVEL_FALLBACK_EMOJI[avgLevel]} Mostly {LEVEL_FALLBACK_LABEL[avgLevel]?.toLowerCase()}</p>
           </div>
         </div>
@@ -118,13 +120,13 @@ function WeeklyMoodChart({ entries }) {
 
       <div className="flex items-center justify-between gap-3 flex-wrap mt-2">
         <div className="flex items-center gap-2 text-[11px] text-brand-ink/55" aria-hidden="true">
-          <span>Low</span>
+          <span>{t('Low')}</span>
           {[1, 2, 3, 4, 5].map((l) => <span key={l} className="w-4 h-2 rounded-sm" style={{ background: LEVEL_COLOR[l] }} />)}
-          <span>Calm</span>
+          <span>{t('Calm')}</span>
         </div>
         {trend && <span className={`inline-flex items-center gap-1 text-xs font-medium rounded-full px-2.5 py-1 ${trend.cls}`}><trend.Icon size={14} /> {trend.text}</span>}
       </div>
-      {logged.length === 0 && <p className="text-sm text-brand-ink/55 mt-2">No check-ins this week yet. Pick how you feel above to start your chart.</p>}
+      {logged.length === 0 && <p className="text-sm text-brand-ink/55 mt-2">{t('No check-ins this week yet. Pick how you feel above to start your chart.')}</p>}
     </div>
   );
 }

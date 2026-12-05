@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { IconAlertTriangle, IconTrash, IconCircleCheck, IconInfoCircle, IconLoader2 } from '@tabler/icons-react';
 import { playHover, playClick } from '../utils/sound';
 import { showToast } from '../utils/toast';
+import { tr } from '../utils/i18n';
 
 // OpenUp's one confirmation dialog, used for every important action.
 //
@@ -131,7 +132,7 @@ function ConfirmDialog({ dialog, onClose }) {
             disabled={loading}
             className="interactive sm:flex-1 text-sm font-medium py-2.5 rounded-full border border-brand-ink/20 text-brand-ink hover:bg-brand-ink/5 disabled:opacity-60"
           >
-            {dialog.cancelLabel || 'Cancel'}
+            {dialog.cancelLabel || tr('Cancel')}
           </button>
           <button
             onClick={handleConfirm}
@@ -140,7 +141,7 @@ function ConfirmDialog({ dialog, onClose }) {
             className={`interactive sm:flex-1 inline-flex items-center justify-center gap-2 text-sm font-semibold py-2.5 rounded-full text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${t.button}`}
           >
             {loading && <IconLoader2 size={16} className="animate-spin" />}
-            {loading ? 'Processing…' : dialog.confirmLabel || 'Confirm'}
+            {loading ? tr('Processing…') : dialog.confirmLabel || tr('Confirm')}
           </button>
         </div>
       </div>

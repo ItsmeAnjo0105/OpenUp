@@ -1,4 +1,5 @@
 import { IconPhoneCall } from '@tabler/icons-react';
+import { useT } from '../utils/i18n';
 
 // Every number here is either independently verified (checked via live web
 // search before use -- see chat) or pulled from the real, admin-managed
@@ -11,6 +12,7 @@ import { IconPhoneCall } from '@tabler/icons-react';
 // numbers) -- so they're left out rather than guessed. A wrong number shown
 // to someone in crisis is dangerous.
 function HotlinesCard({ barangayName, emergencyContacts = [] }) {
+  const t = useT();
   const barangayContacts = emergencyContacts.filter((c) => c.barangay_id != null);
   const platformContacts = emergencyContacts.filter((c) => c.barangay_id == null);
 
@@ -19,8 +21,8 @@ function HotlinesCard({ barangayName, emergencyContacts = [] }) {
       <div className="flex items-center gap-2">
         <IconPhoneCall size={18} className="text-brand-primary shrink-0" />
         <div>
-          <p className="font-display text-base font-semibold leading-tight">Local &amp; Crisis Hotlines</p>
-          <p className="text-xs text-brand-ink/50">Help is always within reach.</p>
+          <p className="font-display text-base font-semibold leading-tight">{t('Local & Crisis Hotlines')}</p>
+          <p className="text-xs text-brand-ink/50">{t('Help is always within reach.')}</p>
         </div>
       </div>
 
@@ -33,7 +35,7 @@ function HotlinesCard({ barangayName, emergencyContacts = [] }) {
             {['Barangay Health Center', 'Local Emergency Team', 'Barangay Hall'].map((label) => (
               <div key={label} className="bg-brand-bg rounded-xl p-3 flex items-center justify-between gap-2">
                 <p className="text-sm">{label}</p>
-                <p className="text-xs text-brand-ink/40 italic">Not yet added</p>
+                <p className="text-xs text-brand-ink/40 italic">{t('Not yet added')}</p>
               </div>
             ))}
           </div>
@@ -64,12 +66,12 @@ function HotlinesCard({ barangayName, emergencyContacts = [] }) {
         </p>
         <div className="space-y-2">
           <div className="bg-brand-bg rounded-xl p-3.5">
-            <p className="text-sm font-semibold">Emergency (Police, Fire, Medical)</p>
+            <p className="text-sm font-semibold">{t('Emergency (Police, Fire, Medical)')}</p>
             <a href="tel:911" className="text-sm font-medium text-brand-primary">911</a>
           </div>
           <div className="bg-brand-bg rounded-xl p-3.5">
             <p className="text-sm font-semibold">Tawag Paglaum–Centro Bisaya</p>
-            <p className="text-xs text-brand-ink/50 mb-1">Visayas-based crisis hotline</p>
+            <p className="text-xs text-brand-ink/50 mb-1">{t('Visayas-based crisis hotline')}</p>
             <a href="tel:09399375433" className="text-sm font-medium text-brand-primary block">0939-937-5433</a>
             <a href="tel:09276541629" className="text-sm font-medium text-brand-primary block">0927-654-1629</a>
           </div>
@@ -83,7 +85,7 @@ function HotlinesCard({ barangayName, emergencyContacts = [] }) {
         <div className="bg-brand-bg rounded-xl p-3.5">
           <p className="text-sm font-semibold">National Center for Mental Health</p>
           <a href="tel:1553" className="text-sm font-medium text-brand-primary mt-1 block">
-            1553 <span className="text-brand-ink/40 font-normal text-xs">(toll-free, 24/7)</span>
+            1553 <span className="text-brand-ink/40 font-normal text-xs">{t('(toll-free, 24/7)')}</span>
           </a>
         </div>
       </div>

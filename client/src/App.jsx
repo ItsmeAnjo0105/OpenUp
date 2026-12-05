@@ -1,4 +1,7 @@
+import { useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { syncPreferencesFromServer } from './utils/preferences';
+import Settings from './pages/Settings';
 import MaintenanceBanner from './components/MaintenanceBanner';
 import PrivacyConsentGate from './components/PrivacyConsentGate';
 import ConfirmHost from './components/ConfirmHost';
@@ -75,12 +78,21 @@ function VerificationRedirect() {
   return <Navigate to={`/admin/psychologists?tab=verification${status ? `&status=${encodeURIComponent(status)}` : ''}`} replace />;
 }
 
+// Loads the signed-in user's saved language and theme (after login, and once
+// per session), so preferences follow the account across devices.
+function PreferencesSync() {
+  const { pathname } = useLocation();
+  useEffect(() => { syncPreferencesFromServer(); }, [pathname]);
+  return null;
+}
+
 function App() {
   return (
     <>
       <MaintenanceBanner />
       <ConfirmHost />
       <ToastHost />
+      <PreferencesSync />
       <PrivacyConsentGate>
       <Routes>
       <Route path="/" element={<Landing />} />
@@ -150,6 +162,7 @@ function App() {
       <Route path="/resources/r/:key" element={<ResourceReader />} />
       <Route path="/community" element={<Community />} />
       <Route path="/notifications" element={<Notifications />} />
+      <Route path="/settings" element={<Settings />} />
       </Routes>
       </PrivacyConsentGate>
     </>

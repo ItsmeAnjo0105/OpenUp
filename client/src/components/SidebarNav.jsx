@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { IconChevronDown } from '@tabler/icons-react';
 import { playHover, playClick } from '../utils/sound';
+import { useT } from '../utils/i18n';
 
 // Collapsible, grouped sidebar navigation shared by every role's sidebar.
 //
@@ -26,6 +27,7 @@ const fmtCount = (n) => (n > 9 ? '9+' : n);
 
 function SidebarNav({ groups, collapsed, storageKey, isActive = defaultActive, countFor = () => 0, label = 'Main navigation' }) {
   const location = useLocation();
+  const t = useT();
   const here = `${location.pathname}${location.search}`;
   const activeGroup = groups.find((g) => g.items.some((i) => isActive(i, location)))?.key;
 
@@ -65,7 +67,7 @@ function SidebarNav({ groups, collapsed, storageKey, isActive = defaultActive, c
                 aria-controls={id}
                 className="interactive w-full flex items-center gap-2 px-2.5 pt-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-white/40 hover:text-white/75 transition-colors"
               >
-                <span className="flex-1 text-left truncate">{group.label}</span>
+                <span className="flex-1 text-left truncate">{t(group.label)}</span>
                 {!isOpen && hasActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-300" title="Current page is in this group" />}
                 {!isOpen && groupCount > 0 && (
                   <span className="text-[10px] font-semibold min-w-4 h-4 px-1 rounded-full flex items-center justify-center bg-red-500 text-white normal-case tracking-normal">
@@ -88,7 +90,7 @@ function SidebarNav({ groups, collapsed, storageKey, isActive = defaultActive, c
                     <Link
                       key={item.label}
                       to={item.query ? `${item.path}?${item.query}` : item.path}
-                      title={collapsed ? item.label : undefined}
+                      title={collapsed ? t(item.label) : undefined}
                       aria-current={active ? 'page' : undefined}
                       onMouseEnter={playHover}
                       onClick={playClick}
@@ -103,9 +105,9 @@ function SidebarNav({ groups, collapsed, storageKey, isActive = defaultActive, c
                       <span className={`w-8 h-8 rounded-full flex items-center justify-center text-base shrink-0 ${item.color}`}>
                         {item.icon}
                       </span>
-                      {!collapsed && <span className="flex-1 leading-tight truncate">{item.label}</span>}
+                      {!collapsed && <span className="flex-1 leading-tight truncate">{t(item.label)}</span>}
                       {!collapsed && item.tag && !active && (
-                        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-400/25 text-emerald-200">{item.tag}</span>
+                        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-400/25 text-emerald-200">{t(item.tag)}</span>
                       )}
                       {count > 0 && (
                         collapsed ? (

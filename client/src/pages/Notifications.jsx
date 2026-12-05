@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   IconBell, IconSearch, IconChecks, IconCheck, IconArchive, IconArchiveOff, IconTrash, IconExternalLink,
   IconSettings, IconLock, IconMailOpened, IconMail,
@@ -92,7 +92,9 @@ function Notifications() {
   const user = getStoredUser();
   const navigate = useNavigate();
   const Shell = LAYOUT[user?.role] || Layout;
-  const [tab, setTab] = useState('all');
+  const [searchParams] = useSearchParams();
+  // Settings > Notification Preferences links straight to the Preferences tab.
+  const [tab, setTab] = useState(() => (searchParams.get('tab') === 'preferences' ? 'preferences' : 'all'));
   const [filters, setFilters] = useState({ q: '', category: '', topic: '', priority: '', from: '', to: '' });
   const [state, setState] = useState({ key: null, items: [], hasMore: false, unread: 0, error: '', setupNeeded: false });
   const [extra, setExtra] = useState({ key: null, items: [] });

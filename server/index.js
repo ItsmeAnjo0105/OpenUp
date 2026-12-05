@@ -7716,6 +7716,12 @@ app.post('/auth/login', async (req, res) => {
   });
 });
 
+// Personal Settings for every role (preferences, account summary, Report a Problem) -- see userSettings.js.
+require('./userSettings').createUserSettings({
+  supabase, app, requireAuth, requireRole, writeAudit,
+  sendNotifications: (rows) => sendNotifications(rows),
+});
+
 // GET /users/me — the logged-in user's own account fields (never the password hash).
 app.get('/users/me', requireAuth, async (req, res) => {
   const { data, error } = await supabase
@@ -7793,6 +7799,9 @@ app.patch('/users/me', requireAuth, async (req, res) => {
     if (!current_password) {
       return res.status(400).json({ error: 'current_password is required to set a new password' });
     }
+    // Same strength rule as sign-up and password reset.
+    const weak = passwordProblem(new_password);
+    if (weak) return res.status(400).json({ error: weak });
     const matches = await bcrypt.compare(current_password, user.password);
     if (!matches) return res.status(401).json({ error: 'Current password is incorrect' });
     updates.password = await bcrypt.hash(new_password, 10);

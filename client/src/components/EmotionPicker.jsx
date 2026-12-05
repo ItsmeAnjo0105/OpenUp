@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { IconChevronDown } from '@tabler/icons-react';
 import { EMOTIONS } from '../utils/emotions';
 import { confirmAction } from '../utils/confirm';
+import { useT } from '../utils/i18n';
 
 // The everyday feelings shown first; the rest open with "More feelings".
 const COMMON = ['Calm', 'Happy', 'Good', 'Okay', 'Tired', 'Anxious', 'Down', 'Sad'];
@@ -10,6 +11,7 @@ const COMMON = ['Calm', 'Happy', 'Good', 'Okay', 'Tired', 'Anxious', 'Down', 'Sa
 // surface. `compact` shows the common feelings first (shorter page); the
 // resident's current pick is always visible even if it's not a common one.
 function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark', compact = false }) {
+  const t = useT();
   const [expanded, setExpanded] = useState(false);
   const showAll = !compact || expanded;
   const list = showAll ? EMOTIONS : EMOTIONS.filter((e) => COMMON.includes(e.label) || e.label === selectedLabel);
@@ -34,11 +36,11 @@ function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark', comp
             disabled={disabled}
             aria-pressed={isSelected}
             onClick={() => confirmAction({
-              title: 'Save Mood Check-in',
-              message: `You're checking in as feeling "${e.label}" ${e.emoji} for today. You can change it later today if you need to.`,
-              question: 'Are you sure you want to save this mood check-in?',
-              cancelLabel: 'Choose Again',
-              confirmLabel: 'Yes, Save Mood',
+              title: t('Save Mood Check-in'),
+              message: t('You’re checking in as feeling “{feeling}” {emoji} for today. You can change it later today if you need to.', { feeling: t(e.label), emoji: e.emoji }),
+              question: t('Are you sure you want to save this mood check-in?'),
+              cancelLabel: t('Choose Again'),
+              confirmLabel: t('Yes, Save Mood'),
               tone: 'neutral',
               onConfirm: () => onPick(e),
             })}
@@ -53,7 +55,7 @@ function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark', comp
             >
               {e.emoji}
             </span>
-            {e.label}
+            {t(e.label)}
           </button>
         );
       })}
@@ -68,7 +70,7 @@ function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark', comp
               : 'border-brand-ink/25 text-brand-ink/65 hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary'
           }`}
         >
-          {expanded ? 'Fewer feelings' : `More feelings (${hiddenCount})`}
+          {expanded ? t('Fewer feelings') : t('More feelings ({count})', { count: hiddenCount })}
           <IconChevronDown size={15} className={`transition-transform ${expanded ? 'rotate-180' : ''}`} />
         </button>
       )}

@@ -5,6 +5,7 @@ import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 import SidebarNav from './SidebarNav';
+import { useT } from '../utils/i18n';
 
 const item = (label, path, icon, color, tag) => ({ label, path, icon, color, tag });
 const groups = [
@@ -30,6 +31,7 @@ const groups = [
   { key: 'account', label: 'Account', items: [
     item('Notifications', '/notifications', '🔔', 'bg-yellow-400/20'),
     item('Profile', '/profile', '👤', 'bg-fuchsia-400/20'),
+    item('Settings', '/settings', '⚙️', 'bg-slate-400/20'),
   ] },
 ];
 // Resource categories and articles keep "Resources" highlighted.
@@ -38,6 +40,7 @@ const isResidentActive = (i, loc) => loc.pathname === i.path || (i.path === '/re
 
 function Sidebar({ sidebarOpen, setSidebarOpen }) {
   const navigate = useNavigate();
+  const t = useT();
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
   const unreadCount = useUnreadCount();
   const [barangayName, setBarangayName] = useState('');
@@ -76,7 +79,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
 
   return (
     <aside
-      className={`${collapsed ? 'w-20' : 'w-64'} min-h-screen overflow-hidden flex flex-col text-white
+      className={`${collapsed ? 'w-20' : 'w-64'} min-h-screen overflow-hidden flex flex-col text-white keep-palette
         fixed left-0 top-0 h-full z-50 transition-[transform,width] duration-300
         ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
         md:translate-x-0 md:relative`}
@@ -103,7 +106,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
             <div className="min-w-0">
               <p className="font-display text-lg font-bold leading-tight truncate">OpenUp</p>
               <p className="text-[10px] text-white/50 leading-tight truncate">
-                Your Mind. Our Community.
+                {t('Your Mind. Our Community.')}
               </p>
             </div>
           )}
@@ -112,7 +115,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
           onClick={() => { playClick(); toggleCollapsed(); }}
           onMouseEnter={playHover}
           className="interactive hidden md:flex text-white/40 hover:text-white/80 text-sm mt-1 shrink-0"
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={collapsed ? t('Expand sidebar') : t('Collapse sidebar')}
         >
           {collapsed ? '»' : '«'}
         </button>
@@ -132,13 +135,13 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
 
       {!collapsed && (
         <div className="relative px-3 pt-4 pb-1 shrink-0">
-          <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">Support</p>
+          <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">{t('Support')}</p>
           <div
             className="rounded-2xl p-3.5"
             style={{ background: 'linear-gradient(135deg, rgba(94,214,163,0.16), rgba(94,214,163,0.04))' }}
           >
-            <p className="text-sm font-semibold flex items-center gap-1.5">🌿 You are not alone.</p>
-            <p className="text-xs text-white/60 mt-0.5">Support is always within reach.</p>
+            <p className="text-sm font-semibold flex items-center gap-1.5">🌿 {t('You are not alone.')}</p>
+            <p className="text-xs text-white/60 mt-0.5">{t('Support is always within reach.')}</p>
           </div>
         </div>
       )}
@@ -153,7 +156,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
             </div>
           ) : (
             <>
-              <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">Account</p>
+              <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">{t('Account')}</p>
               <div className="flex items-center gap-2.5 px-1 mb-3 min-w-0">
                 <span className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-xs font-semibold shrink-0">
                   {initials}
@@ -174,10 +177,10 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
           className={`interactive-nav w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium text-white/70 hover:bg-white/5 hover:text-white transition-colors ${
             collapsed ? 'justify-center' : ''
           }`}
-          title={collapsed ? 'Log out' : undefined}
+          title={collapsed ? t('Log out') : undefined}
         >
           <span>⏻</span>
-          {!collapsed && <span>Log out</span>}
+          {!collapsed && <span>{t('Log out')}</span>}
         </button>
       </div>
     </aside>

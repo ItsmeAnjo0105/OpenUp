@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { IconChevronDown, IconLogout, IconUserCircle } from '@tabler/icons-react';
+import { IconChevronDown, IconLogout, IconUserCircle, IconSettings } from '@tabler/icons-react';
 import NotificationBell from './NotificationBell';
 import { getStoredUser } from '../config';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
+import { useT } from '../utils/i18n';
 
 // Mirrors LguTopBar/PsychologistTopBar's bell + account dropdown.
 function AdminTopBar({ search, onSearchChange, searchPlaceholder = 'Search...' }) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const t = useT();
   const user = getStoredUser();
   const navigate = useNavigate();
 
@@ -53,14 +55,22 @@ function AdminTopBar({ search, onSearchChange, searchPlaceholder = 'Search...' }
                 onClick={() => { playClick(); setAccountMenuOpen(false); }}
                 className="interactive-nav flex items-center gap-2 px-3 py-2 text-sm text-brand-ink/70 hover:bg-brand-ink/5"
               >
-                <IconUserCircle size={15} /> Profile
+                <IconUserCircle size={15} /> {t('Profile')}
+              </Link>
+              <Link
+                to="/settings"
+                onMouseEnter={playHover}
+                onClick={() => { playClick(); setAccountMenuOpen(false); }}
+                className="interactive-nav flex items-center gap-2 px-3 py-2 text-sm text-brand-ink/70 hover:bg-brand-ink/5"
+              >
+                <IconSettings size={15} /> {t('Settings')}
               </Link>
               <button
                 onClick={() => { playClick(); confirmLogout(handleLogout); }}
                 onMouseEnter={playHover}
                 className="interactive-nav w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50"
               >
-                <IconLogout size={15} /> Log out
+                <IconLogout size={15} /> {t('Log out')}
               </button>
             </div>
           </>

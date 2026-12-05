@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { IconWallet } from '@tabler/icons-react';
 import Layout from '../components/Layout';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -197,27 +198,10 @@ function Profile() {
                   className="w-full border border-brand-ink/15 rounded-lg px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-brand-primary"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-sm font-medium block mb-1">Current password</label>
-                  <input
-                    type="password"
-                    value={form.current_password}
-                    onChange={(e) => setForm({ ...form, current_password: e.target.value })}
-                    placeholder="Only if changing password"
-                    className="w-full border border-brand-ink/15 rounded-lg px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-brand-primary"
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium block mb-1">New password</label>
-                  <input
-                    type="password"
-                    value={form.new_password}
-                    onChange={(e) => setForm({ ...form, new_password: e.target.value })}
-                    className="w-full border border-brand-ink/15 rounded-lg px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-brand-primary"
-                  />
-                </div>
-              </div>
+              <p className="text-sm text-brand-ink/60">
+                To change your password, go to{' '}
+                <Link to="/settings?section=security" className="font-medium text-brand-primary underline underline-offset-2">Settings → Account &amp; Security</Link>.
+              </p>
               <button
                 type="submit"
                 disabled={saving}

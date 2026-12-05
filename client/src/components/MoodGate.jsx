@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import EmotionPicker from './EmotionPicker';
 import { API_URL } from '../config';
+import { useT } from '../utils/i18n';
 
 // A dashboard-entry popup asking how the resident is feeling right now. Not a
 // hard block -- "Choose later" dismisses it for this visit, and the Dashboard's
 // own mood widget (or this popup again next visit) is still there whenever
 // they're ready to answer.
 function MoodGate({ user, onLogged, onSkip }) {
+  const t = useT();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -37,15 +39,15 @@ function MoodGate({ user, onLogged, onSkip }) {
         className="w-full max-w-lg bg-brand-surface rounded-3xl p-8 border-4 border-brand-primary shadow-xl max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h1 className="font-display text-2xl font-semibold text-brand-ink mb-1">How are you right now?</h1>
-        <p className="text-brand-ink/60 text-sm mb-6">Pick whatever fits closest.</p>
+        <h1 className="font-display text-2xl font-semibold text-brand-ink mb-1">{t('How are you right now?')}</h1>
+        <p className="text-brand-ink/60 text-sm mb-6">{t('Pick whatever fits closest.')}</p>
         {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2 mb-4">{error}</p>}
         <EmotionPicker onPick={pick} disabled={saving} variant="light" />
         <button
           onClick={onSkip}
           className="text-sm text-brand-primary underline underline-offset-2 hover:text-brand-primary-dark mt-6"
         >
-          Choose later
+          {t('Choose later')}
         </button>
       </div>
     </div>

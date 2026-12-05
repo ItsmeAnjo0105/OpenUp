@@ -1,28 +1,37 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
+import SidebarNav from './SidebarNav';
 
-const items = [
-  { label: 'LGU Dashboard', path: '/lgu/dashboard', icon: '🏠', color: 'bg-emerald-400/20' },
-  { label: 'Mental Health Heatmap', path: '/lgu/heatmap', icon: '🗺️', color: 'bg-sky-400/20' },
-  { label: 'Barangay Risk Alerts', path: '/lgu/risk-alerts', icon: '⚠️', color: 'bg-amber-400/20' },
-  { label: 'Manage Barangay Residents', path: '/lgu/residents', icon: '👥', color: 'bg-indigo-400/20' },
-  { label: 'Accomplishment Report', path: '/lgu/report', icon: '📄', color: 'bg-teal-400/20' },
-  { label: 'OpenUp Care Credits', path: '/lgu/care-credits', icon: '💳', color: 'bg-cyan-400/20' },
-  { label: 'Subscription', path: '/lgu/subscription', icon: '🧾', color: 'bg-purple-400/20' },
-  { label: 'Funding & Budget Analytics', path: '/lgu/funding', icon: '💰', color: 'bg-yellow-400/20' },
-  { label: 'AI Effectiveness Tracker', path: '/lgu/ai-effectiveness', icon: '🤖', color: 'bg-rose-400/20' },
-  { label: 'Resource Allocation', path: '/lgu/resource-allocation', icon: '🎯', color: 'bg-pink-400/20' },
-  { label: 'Community Wellness Index', path: '/lgu/wellness-index', icon: '📊', color: 'bg-lime-400/20' },
-  { label: 'Data Governance & Consent', path: '/lgu/data-governance', icon: '🔒', color: 'bg-orange-400/20' },
-  { label: 'Psychologist Directory', path: '/lgu/psychologists', icon: '🩺', color: 'bg-violet-400/20' },
-  { label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-fuchsia-400/20' },
+const item = (label, path, icon, color) => ({ label, path, icon, color });
+const groups = [
+  { key: 'main', label: 'Main', items: [
+    item('LGU Dashboard', '/lgu/dashboard', '🏠', 'bg-emerald-400/20'),
+    item('Mental Health Heatmap', '/lgu/heatmap', '🗺️', 'bg-sky-400/20'),
+    item('Barangay Risk Alerts', '/lgu/risk-alerts', '⚠️', 'bg-amber-400/20'),
+    item('Manage Barangay Residents', '/lgu/residents', '👥', 'bg-indigo-400/20'),
+    item('Accomplishment Report', '/lgu/report', '📄', 'bg-teal-400/20'),
+  ] },
+  { key: 'programs', label: 'Programs & Resources', items: [
+    item('Resource Allocation', '/lgu/resource-allocation', '🎯', 'bg-pink-400/20'),
+    item('Community Wellness Index', '/lgu/wellness-index', '📊', 'bg-lime-400/20'),
+    item('Psychologist Directory', '/lgu/psychologists', '🩺', 'bg-violet-400/20'),
+  ] },
+  { key: 'finance', label: 'Finance & Subscription', items: [
+    item('OpenUp Care Credits', '/lgu/care-credits', '💳', 'bg-cyan-400/20'),
+    item('Subscription', '/lgu/subscription', '🧾', 'bg-purple-400/20'),
+    item('Funding & Budget Analytics', '/lgu/funding', '💰', 'bg-yellow-400/20'),
+  ] },
+  { key: 'system', label: 'System & Governance', items: [
+    item('AI Effectiveness Tracker', '/lgu/ai-effectiveness', '🤖', 'bg-rose-400/20'),
+    item('Data Governance & Consent', '/lgu/data-governance', '🔒', 'bg-orange-400/20'),
+    item('Notifications', '/notifications', '🔔', 'bg-fuchsia-400/20'),
+  ] },
 ];
 
 function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
-  const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
   const unreadCount = useUnreadCount();
@@ -87,45 +96,10 @@ function LguSidebar({ user, sidebarOpen, setSidebarOpen }) {
         </button>
       </div>
 
-      {!collapsed && (
-        <p className="relative px-5 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2 mt-1">Main</p>
-      )}
-
-      <nav className="relative flex-1 px-3 space-y-0.5 min-h-0 overflow-y-auto sidebar-scroll">
-        {items.map((item) => {
-          const isActive = location.pathname === item.path;
-          return (
-            <Link
-              key={item.path}
-              to={item.path}
-              title={collapsed ? item.label : undefined}
-              onMouseEnter={playHover}
-              onClick={playClick}
-              className={`interactive-nav flex items-center gap-3 px-2.5 py-2 rounded-xl text-sm font-medium transition-colors relative ${
-                collapsed ? 'justify-center' : ''
-              } ${isActive ? 'text-white shadow-sm' : 'text-white/70 hover:bg-white/5 hover:text-white'}`}
-              style={isActive ? { background: 'linear-gradient(90deg, #3FAE7F, #2F5D50)' } : undefined}
-            >
-              {isActive && !collapsed && (
-                <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full bg-emerald-300" />
-              )}
-              <span className={`w-8 h-8 rounded-full flex items-center justify-center text-base shrink-0 ${item.color}`}>
-                {item.icon}
-              </span>
-              {!collapsed && <span className="flex-1 leading-tight truncate">{item.label}</span>}
-              {item.path === '/notifications' && unreadCount > 0 && (
-                collapsed ? (
-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-400" />
-                ) : (
-                  <span className="text-[11px] font-semibold min-w-4.5 h-4.5 px-1 rounded-full flex items-center justify-center bg-red-500 text-white">
-                    {unreadCount > 9 ? '9+' : unreadCount}
-                  </span>
-                )
-              )}
-            </Link>
-          );
-        })}
-      </nav>
+      <SidebarNav
+        groups={groups} collapsed={collapsed} storageKey="openup_lgu_nav_open" label="LGU navigation"
+        countFor={(i) => (i.path === '/notifications' ? unreadCount : 0)}
+      />
 
       <div className="relative px-3 py-4 mt-1 shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}>
         {collapsed ? (

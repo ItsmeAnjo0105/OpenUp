@@ -1,31 +1,48 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
+import SidebarNav from './SidebarNav';
 
 // Grouped navigation. "Audit Logs" opens the audit tab of the Privacy page and
 // subscription/funding requests live on Subscriptions (no duplicate pages).
-const items = [
-  { group: 'Main', label: 'Dashboard', path: '/admin/dashboard', icon: '🏠', color: 'bg-emerald-400/20' },
-  { group: 'Main', label: 'LGU Accounts', path: '/admin/lgu-accounts', icon: '🏛️', color: 'bg-sky-400/20' },
-  { group: 'Main', label: 'Residents', path: '/admin/residents', icon: '👥', color: 'bg-indigo-400/20' },
-  { group: 'Main', label: 'Psychologists', path: '/admin/psychologists', icon: '🧑‍⚕️', color: 'bg-violet-400/20' },
-  { group: 'Main', label: 'Appointments', path: '/admin/appointments', icon: '📅', color: 'bg-teal-400/20' },
-  { group: 'Main', label: 'Testimonials', path: '/admin/community', icon: '💬', color: 'bg-fuchsia-400/20' },
-  { group: 'Main', label: 'Resources', path: '/admin/resources', icon: '📚', color: 'bg-lime-400/20' },
-  { group: 'Platform management', label: 'Subscriptions & Funding', path: '/admin/subscriptions', icon: '💳', color: 'bg-cyan-400/20' },
-  { group: 'Platform management', label: 'AI Management', path: '/admin/ai-management', icon: '🤖', color: 'bg-rose-400/20' },
-  { group: 'Platform management', label: 'Reports', path: '/admin/reports', icon: '📊', color: 'bg-amber-400/20' },
-  { group: 'Platform management', label: 'Announcements', path: '/admin/announcements', icon: '📢', color: 'bg-orange-400/20' },
-  { group: 'Platform management', label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-yellow-400/20' },
-  { group: 'Security & settings', label: 'Privacy Management', path: '/admin/privacy', icon: '🔒', color: 'bg-slate-400/20' },
-  { group: 'Security & settings', label: 'Audit Logs', path: '/admin/privacy', query: 'tab=audit', icon: '🛡️', color: 'bg-red-400/20' },
-  { group: 'Security & settings', label: 'System Settings', path: '/admin/settings', icon: '⚙️', color: 'bg-brand-ink/10' },
+const item = (label, path, icon, color, query) => ({ label, path, icon, color, query });
+const groups = [
+  { key: 'main', label: 'Main', items: [
+    item('Dashboard', '/admin/dashboard', '🏠', 'bg-emerald-400/20'),
+    item('Appointments', '/admin/appointments', '📅', 'bg-teal-400/20'),
+  ] },
+  { key: 'users', label: 'User Management', items: [
+    item('LGU Accounts', '/admin/lgu-accounts', '🏛️', 'bg-sky-400/20'),
+    item('Residents', '/admin/residents', '👥', 'bg-indigo-400/20'),
+    item('Psychologists', '/admin/psychologists', '🧑‍⚕️', 'bg-violet-400/20'),
+  ] },
+  { key: 'content', label: 'Content', items: [
+    item('Testimonials', '/admin/community', '💬', 'bg-fuchsia-400/20'),
+    item('Resources', '/admin/resources', '📚', 'bg-lime-400/20'),
+    item('Announcements', '/admin/announcements', '📢', 'bg-orange-400/20'),
+  ] },
+  { key: 'platform', label: 'Platform Management', items: [
+    item('Subscriptions & Funding', '/admin/subscriptions', '💳', 'bg-cyan-400/20'),
+    item('AI Management', '/admin/ai-management', '🤖', 'bg-rose-400/20'),
+    item('Reports', '/admin/reports', '📊', 'bg-amber-400/20'),
+    item('Notifications', '/notifications', '🔔', 'bg-yellow-400/20'),
+  ] },
+  { key: 'security', label: 'Security & Settings', items: [
+    item('Privacy Management', '/admin/privacy', '🔒', 'bg-slate-400/20'),
+    item('Audit Logs', '/admin/privacy', '🛡️', 'bg-red-400/20', 'tab=audit'),
+    item('System Settings', '/admin/settings', '⚙️', 'bg-brand-ink/10'),
+  ] },
 ];
+// "Audit Logs" is the audit tab of the Privacy page; only one of the two lights up.
+function isAdminActive(i, loc) {
+  const onAudit = new URLSearchParams(loc.search).get('tab') === 'audit';
+  return loc.pathname === i.path && (i.query ? onAudit : !(i.path === '/admin/privacy' && onAudit));
+}
+
 
 function AdminSidebar({ user, sidebarOpen, setSidebarOpen }) {
-  const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
   const unreadCount = useUnreadCount();
@@ -90,45 +107,10 @@ function AdminSidebar({ user, sidebarOpen, setSidebarOpen }) {
         </button>
       </div>
 
-      <nav className="relative flex-1 px-3 space-y-0.5 min-h-0 overflow-y-auto sidebar-scroll">
-        {items.map((item, i) => {
-          const onAudit = new URLSearchParams(location.search).get('tab') === 'audit';
-          const isActive = location.pathname === item.path && (item.query ? onAudit : !(item.path === '/admin/privacy' && onAudit));
-          const header = !collapsed && item.group !== items[i - 1]?.group;
-          return (
-            <div key={item.label}>
-            {header && <p className={`px-2 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-1.5 ${i === 0 ? 'mt-1' : 'mt-4'}`}>{item.group}</p>}
-            <Link
-              to={item.query ? `${item.path}?${item.query}` : item.path}
-              title={collapsed ? item.label : undefined}
-              onMouseEnter={playHover}
-              onClick={playClick}
-              className={`interactive-nav flex items-center gap-3 px-2.5 py-2 rounded-xl text-sm font-medium transition-colors relative ${
-                collapsed ? 'justify-center' : ''
-              } ${isActive ? 'text-white shadow-sm' : 'text-white/70 hover:bg-white/5 hover:text-white'}`}
-              style={isActive ? { background: 'linear-gradient(90deg, #3FAE7F, #2F5D50)' } : undefined}
-            >
-              {isActive && !collapsed && (
-                <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full bg-emerald-300" />
-              )}
-              <span className={`w-8 h-8 rounded-full flex items-center justify-center text-base shrink-0 ${item.color}`}>
-                {item.icon}
-              </span>
-              {!collapsed && <span className="flex-1 leading-tight truncate">{item.label}</span>}
-              {item.path === '/notifications' && unreadCount > 0 && (
-                collapsed ? (
-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-400" />
-                ) : (
-                  <span className="text-[11px] font-semibold min-w-4.5 h-4.5 px-1 rounded-full flex items-center justify-center bg-red-500 text-white">
-                    {unreadCount > 9 ? '9+' : unreadCount}
-                  </span>
-                )
-              )}
-            </Link>
-            </div>
-          );
-        })}
-      </nav>
+      <SidebarNav
+        groups={groups} collapsed={collapsed} storageKey="openup_admin_nav_open" isActive={isAdminActive} label="Admin navigation"
+        countFor={(i) => (i.path === '/notifications' ? unreadCount : 0)}
+      />
 
       <div className="relative px-3 py-4 mt-1 shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}>
         {collapsed ? (

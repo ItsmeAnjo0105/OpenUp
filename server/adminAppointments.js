@@ -110,7 +110,8 @@ function createAdminAppointments({
     if ((from && !ymdOk(from)) || (to && !ymdOk(to))) return res.status(400).json({ error: 'Dates must look like YYYY-MM-DD.' });
     if (from && to && to < from) return res.status(400).json({ error: 'The end date cannot be earlier than the start date.' });
     const page = Math.max(1, parseInt(q.page, 10) || 1);
-    const pageSize = Math.min(50, Math.max(5, parseInt(q.page_size, 10) || 10));
+    // export=1 returns every matching row in one page (for Export Report).
+    const pageSize = q.export === '1' ? 100000 : Math.min(50, Math.max(5, parseInt(q.page_size, 10) || 10));
     const sort = ['newest', 'oldest', 'date_asc', 'date_desc'].includes(q.sort) ? q.sort : 'date_asc';
     const residentQ = String(q.resident || '').trim().toLowerCase().slice(0, 80);
     const psychQ = String(q.psychologist || '').trim().toLowerCase().slice(0, 80);

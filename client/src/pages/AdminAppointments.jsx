@@ -7,6 +7,7 @@ import {
 } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
+import ExportReportButton from '../components/ExportReportButton';
 import { API_URL, authHeader } from '../config';
 import { phToday, computeRange, formatRangeLabel } from '../utils/reportRange';
 import { showToast } from '../utils/toast';
@@ -429,6 +430,42 @@ function AdminAppointments() {
   const filtersOn = status !== 'active' || resident || psych || quick !== 'all' || sort !== 'date_asc';
   const clearAll = () => { setStatus('active'); setResidentInput(''); setPsychInput(''); setResident(''); setPsych(''); setQuick('all'); setCustom({ from: '', to: '' }); setSort('date_asc'); setPage(1); };
 
+  // Export uses the dialog's own period plus the status / search filters set on the page.
+  const buildExport = async (r) => {
+    const p = new URLSearchParams({ status, sort, export: '1' });
+    if (resident) p.set('resident', resident);
+    if (psych) p.set('psychologist', psych);
+    if (r.from) { p.set('from', r.from); p.set('to', r.to); }
+    let d;
+    try { d = await api(`/admin/appointments?${p}`); } catch (e) { return { error: e.message }; }
+    const c = d.counts;
+    const statusLabel = STATUS_OPTIONS.find(([v]) => v === status)?.[1] || 'All statuses';
+    const filters = [statusLabel, resident && `resident “${resident}”`, psych && `psychologist “${psych}”`].filter(Boolean).join(' · ');
+    const paidTotal = d.items.filter((a) => a.payment_status === 'paid').reduce((s, a) => s + (a.amount || 0), 0);
+    return {
+      report: {
+        title: 'Appointments Report', org: 'OpenUp — all barangays',
+        meta: [['Filters', filters], ['Sorted by', SORTS.find(([v]) => v === sort)?.[1] || '']],
+        summary: [
+          ['Appointments in period', String(c.total)], ['Confirmed', String(c.confirmed)],
+          ['Pending', String(c.pending + c.awaiting_payment + c.rescheduled)], ['Completed', String(c.completed)],
+          ['Cancelled / declined', String(c.cancelled + c.declined)], ['Past – not completed', String(c.past)],
+          ['Rows in this export', String(d.items.length)], ['Paid (rows in this export)', peso(paidTotal)],
+        ],
+        columns: ['Booking #', 'Resident', 'Resident ID', 'Psychologist', 'Date', 'Time', 'Type', 'Payment', 'Amount (PHP)', 'Status', 'Booked on', 'Flags'],
+        rows: d.items.map((a) => [
+          a.booking_id, a.resident_name, a.resident_id, a.psychologist_name, fDate(a.schedule), fRange(a.schedule),
+          `${modeLabel(a.consultation_mode)}${a.session_type === 'crisis' ? ' (crisis)' : ''}`,
+          (PAYMENTS[a.payment_status] || PAYMENTS.none).label, a.amount == null ? '' : a.amount.toFixed(2),
+          (STATES[a.state] || STATES.pending).label, fDate(a.created_at),
+          [a.resident_needs_review && 'Name needs review', a.possible_duplicate && 'Possible duplicate'].filter(Boolean).join('; '),
+        ]),
+        numeric: [0, 2, 8],
+        footer: 'Appointments by session date (Philippine time). Summary counts cover every appointment in the period; the table follows the filters above. No session notes, journals, assessments, AI conversations or booking reasons are included.',
+      },
+    };
+  };
+
   const cards = [
     { key: 'all', label: 'Total appointments', value: counts?.total, icon: IconCalendarStats, tint: 'bg-brand-primary/10 text-brand-primary' },
     { key: 'confirmed', label: 'Confirmed', value: counts?.confirmed, icon: IconCircleCheck, tint: 'bg-emerald-50 text-emerald-700' },
@@ -447,7 +484,10 @@ function AdminAppointments() {
           </h1>
           <p className="text-sm text-brand-ink/60">Monitor, reassign and cancel counseling appointments across OpenUp.</p>
         </div>
-        <AdminTopBar />
+        <div className="flex items-center gap-2">
+          <ExportReportButton reportName="Appointments Report" auditKey="admin-appointments" periods={['week', 'month', 'quarter', 'year', 'custom', 'all']} personal build={buildExport} />
+          <AdminTopBar />
+        </div>
       </div>
 
       {/* Summary */}
@@ -470,11 +510,11 @@ function AdminAppointments() {
         {/* Filters */}
         <div className="space-y-3 border-b border-brand-ink/10 p-4">
           <div className="flex flex-wrap gap-2">
-            <label className="relative min-w-[200px] flex-1">
+            <label className="relative min-w-50 flex-1">
               <IconSearch size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-brand-ink/40" />
               <input value={residentInput} onChange={(e) => setResidentInput(e.target.value)} placeholder="Resident name or ID" aria-label="Search by resident name or ID" className={`${selectCls} w-full pl-9`} />
             </label>
-            <label className="relative min-w-[200px] flex-1">
+            <label className="relative min-w-50 flex-1">
               <IconStethoscope size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-brand-ink/40" />
               <input value={psychInput} onChange={(e) => setPsychInput(e.target.value)} placeholder="Psychologist name" aria-label="Search by psychologist name" className={`${selectCls} w-full pl-9`} />
             </label>
@@ -515,7 +555,7 @@ function AdminAppointments() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] text-sm">
+            <table className="w-full min-w-230 text-sm">
               <thead>
                 <tr className="border-b border-brand-ink/10 text-left text-[11px] font-semibold uppercase tracking-wide text-brand-ink/45">
                   <th className="px-4 py-2.5">Resident</th>
@@ -531,7 +571,7 @@ function AdminAppointments() {
               <tbody className={loading && data ? 'opacity-50' : ''}>
                 {!data && loading && Array.from({ length: 5 }).map((_, i) => (
                   <tr key={i} className="border-b border-brand-ink/5">
-                    {Array.from({ length: 8 }).map((__, j) => <td key={j} className="px-4 py-3.5"><div className="h-3 w-full max-w-[110px] animate-pulse rounded bg-brand-ink/10" /></td>)}
+                    {Array.from({ length: 8 }).map((__, j) => <td key={j} className="px-4 py-3.5"><div className="h-3 w-full max-w-27.5 animate-pulse rounded bg-brand-ink/10" /></td>)}
                   </tr>
                 ))}
                 {data && data.items.length === 0 && (

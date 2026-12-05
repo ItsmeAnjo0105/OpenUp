@@ -4,18 +4,29 @@ import { API_URL, authHeader } from '../config';
 import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
+import SidebarNav from './SidebarNav';
 
-const items = [
-  { label: 'Dashboard', path: '/psychologist/dashboard', icon: '🏠', color: 'bg-emerald-400/20' },
-  { label: 'My Clients', path: '/psychologist/clients', icon: '👥', color: 'bg-indigo-400/20' },
-  { label: 'Resident Inquiries', path: '/psychologist/inquiries', icon: '📨', color: 'bg-violet-400/20' },
-  { label: 'Group Sessions', path: '/psychologist/group-sessions', icon: '🧑‍🤝‍🧑', color: 'bg-teal-400/20' },
-  { label: 'Wellness Articles', path: '/psychologist/resources', icon: '✍️', color: 'bg-rose-400/20' },
-  { label: 'Schedule', path: '/psychologist/schedule', icon: '📅', color: 'bg-cyan-400/20' },
-  { label: 'Reports', path: '/psychologist/reports', icon: '📊', color: 'bg-lime-400/20' },
-  { label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-yellow-400/20' },
-  { label: 'Profile', path: '/psychologist/profile', icon: '👤', color: 'bg-fuchsia-400/20' },
+const item = (label, path, icon, color) => ({ label, path, icon, color });
+const groups = [
+  { key: 'main', label: 'Main', items: [
+    item('Dashboard', '/psychologist/dashboard', '🏠', 'bg-emerald-400/20'),
+    item('Schedule', '/psychologist/schedule', '📅', 'bg-cyan-400/20'),
+  ] },
+  { key: 'clients', label: 'Client Care', items: [
+    item('My Clients', '/psychologist/clients', '👥', 'bg-indigo-400/20'),
+    item('Resident Inquiries', '/psychologist/inquiries', '📨', 'bg-violet-400/20'),
+    item('Group Sessions', '/psychologist/group-sessions', '🧑‍🤝‍🧑', 'bg-teal-400/20'),
+  ] },
+  { key: 'practice', label: 'Content & Reports', items: [
+    item('Wellness Articles', '/psychologist/resources', '✍️', 'bg-rose-400/20'),
+    item('Reports', '/psychologist/reports', '📊', 'bg-lime-400/20'),
+  ] },
+  { key: 'account', label: 'Account', items: [
+    item('Notifications', '/notifications', '🔔', 'bg-yellow-400/20'),
+    item('Profile', '/psychologist/profile', '👤', 'bg-fuchsia-400/20'),
+  ] },
 ];
+
 
 function PsychologistSidebar({ user, sidebarOpen, setSidebarOpen }) {
   const location = useLocation();
@@ -95,48 +106,11 @@ function PsychologistSidebar({ user, sidebarOpen, setSidebarOpen }) {
         </button>
       </div>
 
-      {!collapsed && (
-        <p className="relative px-5 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2 mt-1">Main</p>
-      )}
 
-      <nav className="relative flex-1 px-3 space-y-0.5 min-h-0 overflow-y-auto sidebar-scroll">
-        {items.map((item) => {
-          const isActive = location.pathname === item.path;
-          return (
-            <Link
-              key={item.path}
-              to={item.path}
-              title={collapsed ? item.label : undefined}
-              onMouseEnter={playHover}
-              onClick={playClick}
-              className={`interactive-nav flex items-center gap-3 px-2.5 py-2 rounded-xl text-sm font-medium transition-colors relative ${
-                collapsed ? 'justify-center' : ''
-              } ${isActive ? 'text-white shadow-sm' : 'text-white/70 hover:bg-white/5 hover:text-white'}`}
-              style={isActive ? { background: 'linear-gradient(90deg, #3FAE7F, #2F5D50)' } : undefined}
-            >
-              {isActive && !collapsed && (
-                <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full bg-emerald-300" />
-              )}
-              <span className={`w-8 h-8 rounded-full flex items-center justify-center text-base shrink-0 ${item.color}`}>
-                {item.icon}
-              </span>
-              {!collapsed && <span className="flex-1 leading-tight truncate">{item.label}</span>}
-              {(() => {
-                const badge = item.path === '/notifications' ? unreadCount
-                  : item.path === '/psychologist/inquiries' ? inquiryUnread : 0;
-                if (badge <= 0) return null;
-                return collapsed ? (
-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-400" />
-                ) : (
-                  <span className="text-[11px] font-semibold min-w-4.5 h-4.5 px-1 rounded-full flex items-center justify-center bg-red-500 text-white">
-                    {badge > 9 ? '9+' : badge}
-                  </span>
-                );
-              })()}
-            </Link>
-          );
-        })}
-      </nav>
+      <SidebarNav
+        groups={groups} collapsed={collapsed} storageKey="openup_psych_nav_open" label="Psychologist navigation"
+        countFor={(i) => (i.path === '/notifications' ? unreadCount : i.path === '/psychologist/inquiries' ? inquiryUnread : 0)}
+      />
 
       <div className="relative px-3 py-4 mt-1 shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}>
         {collapsed ? (

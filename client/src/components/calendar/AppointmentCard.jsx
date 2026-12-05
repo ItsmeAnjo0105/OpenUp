@@ -6,6 +6,21 @@ const STATUS_ICONS = { clock: IconClock, cash: IconCash, check: IconCheck, x: Ic
 // The actual colored, rectangular event card (never a bare dot) -- used inside
 // the month grid (compact), the week columns, and the day timeline (full).
 function AppointmentCard({ booking, onClick, compact = false, style }) {
+  // A scheduled group session: only "Group Session" and its title.
+  if (booking.kind === 'group') {
+    const done = booking.status === 'completed' || booking.phase === 'ended';
+    return (
+      <button
+        onClick={(e) => { e.stopPropagation(); onClick(booking); }}
+        style={style}
+        title={`Group Session: ${booking.topic}`}
+        className={`interactive w-full text-left rounded-lg border px-2 py-1 ${done ? 'bg-indigo-50/60 border-indigo-200 text-indigo-900/70' : 'bg-indigo-50 border-indigo-300 text-indigo-900'} ${compact ? 'mb-0.5' : 'mb-1.5 px-2.5 py-1.5'}`}
+      >
+        <p className={`font-semibold uppercase tracking-wide opacity-80 ${compact ? 'text-[9px]' : 'text-[10px]'}`}>Group Session</p>
+        <p className={`font-semibold truncate ${compact ? 'text-[11px]' : 'text-xs'}`}>{booking.topic}</p>
+      </button>
+    );
+  }
   const status = deriveStatus(booking);
   const meta = STATUS_META[status];
   const Icon = STATUS_ICONS[meta.icon];

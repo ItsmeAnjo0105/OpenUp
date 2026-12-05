@@ -38,6 +38,10 @@ const PORT = process.env.PORT || 5000;
 const server = createServer(app);
 const io = new Server(server, {
   cors: { origin: '*' },
+  // Heartbeat: every connected tab is pinged every 20 s; one that doesn't answer
+  // within 15 s (closed laptop, lost network) is dropped, which sets it offline.
+  pingInterval: 20000,
+  pingTimeout: 15000,
 });
 
 // Online presence: a user is "online" while at least one of their browser tabs
@@ -49,7 +53,24 @@ const presence = new Map(); // user_id -> Set(socket.id)
 const offlineTimers = new Map();
 const PRESENCE_GRACE_MS = 8000;
 const isOnline = (userId) => presence.has(Number(userId));
+// Psychologists' presence is public to signed-in residents browsing Book
+// Counseling (only online/offline, never what they're doing).
+const psychIdByUser = new Map();
+async function psychologistIdOfUser(userId) {
+  if (psychIdByUser.has(userId)) return psychIdByUser.get(userId);
+  const { data } = await supabase.from('Psychologist').select('psychologist_id').eq('user_id', userId).maybeSingle();
+  const id = data?.psychologist_id || null;
+  psychIdByUser.set(userId, id);
+  return id;
+}
 async function announcePresence(user, online) {
+  if (user.role === 'psychologist') {
+    try {
+      const pid = await psychologistIdOfUser(user.user_id);
+      if (pid) io.emit('psychologist-presence', { psychologist_id: pid, online });
+    } catch { /* best-effort */ }
+    return;
+  }
   if (user.role !== 'resident') return;
   try {
     // Only psychologists this resident is a client of (confirmed booking) hear about it.
@@ -85,6 +106,14 @@ function markOffline(socket) {
     announcePresence(user, false);
   }, PRESENCE_GRACE_MS));
 }
+
+// A signed-in session that expires counts as signed out: drop its sockets.
+setInterval(() => {
+  const now = Date.now();
+  for (const s of io.of('/').sockets.values()) {
+    if (s.data.tokenExp && s.data.tokenExp < now) s.disconnect(true);
+  }
+}, 30000).unref();
 
 io.on('connection', (socket) => {
   console.log('A user connected');
@@ -138,9 +167,25 @@ io.on('connection', (socket) => {
     try {
       const user = jwt.verify(token, process.env.JWT_SECRET);
       socket.join(`user-${user.user_id}`);
+      socket.data.tokenExp = user.exp ? user.exp * 1000 : null;
       markOnline(socket, user);
     } catch {
       socket.emit('chat-error', { error: 'Invalid session' });
+    }
+  });
+
+  // Logging out: go offline at once (no grace period).
+  socket.on('leave-user-channel', () => {
+    const user = socket.data.presenceUser;
+    if (!user) return;
+    socket.leave("user-" + user.user_id);
+    const set = presence.get(user.user_id);
+    set?.delete(socket.id);
+    socket.data.presenceUser = null;
+    if (!set || set.size === 0) {
+      clearTimeout(offlineTimers.get(user.user_id)); offlineTimers.delete(user.user_id);
+      presence.delete(user.user_id);
+      announcePresence(user, false);
     }
   });
 
@@ -831,7 +876,7 @@ const phDateStr = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Manila'
 app.get('/psychologists', async (req, res) => {
   const { data, error } = await supabase
     .from('Psychologist')
-    .select('psychologist_id, license_no, is_verified, credentials, specialties, rating, session_price, profile_photo_url, years_experience, bio, consultation_types, User(name)')
+    .select('psychologist_id, user_id, license_no, is_verified, credentials, specialties, rating, session_price, profile_photo_url, years_experience, bio, consultation_types, User(name)')
     .eq('is_verified', true)
     // session_price is set on the psychologist's own profile, not at signup --
     // a verified psychologist who hasn't set one yet isn't ready to be booked,
@@ -843,8 +888,11 @@ app.get('/psychologists', async (req, res) => {
   const statuses = await bookingStatusFor(data.map((p) => p.psychologist_id)).catch(() => ({}));
 
   // Resolve stored storage paths to actual displayable URLs
-  const withPhotoUrls = data.map((p) => ({
+  const withPhotoUrls = data.map(({ user_id: uid, ...p }) => ({
     ...p,
+    // Online = signed in and connected right now (live presence), separate
+    // from availability_status (open appointment times).
+    online: isOnline(uid),
     profile_photo_url: p.profile_photo_url
       ? supabase.storage.from('psychologist-photos').getPublicUrl(p.profile_photo_url).data.publicUrl
       : null,
@@ -1451,9 +1499,12 @@ function phLocalInstant(dateStr, hour, minute = 0) {
 
 // Availability times are "HH:MM" (the database may return "HH:MM:SS") in
 // quarter-hour steps, so a psychologist can start at 1:30 PM. Every session is
-// one hour (SESSION_MINUTES), so bookable start times run every hour from the
-// window's start while a full hour still fits before its end.
+// one hour (SESSION_MINUTES) and is followed by a BUFFER_MINUTES break, so
+// bookable start times run every 1 h 15 min from the window's start (9:00,
+// 10:15, 11:30 ...) while a full session still fits before its end.
 const SESSION_MINUTES = 60;
+const BUFFER_MINUTES = 15;
+const SLOT_STEP = SESSION_MINUTES + BUFFER_MINUTES;
 const toMinutes = (t) => {
   const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(String(t || ''));
   if (!m) return null;
@@ -1483,7 +1534,29 @@ function windowStarts(w) {
   if (s === null || e === null) return [];
   if (e === 1439) e = 1440; // "23:59" means midnight
   const out = [];
-  for (let t = s; t + SESSION_MINUTES <= e; t += SESSION_MINUTES) out.push(t);
+  for (let t = s; t + SESSION_MINUTES <= e; t += SLOT_STEP) out.push(t);
+  return out;
+}
+
+// Two sessions clash unless one ends at least BUFFER_MINUTES before the other starts.
+const clashesWithBuffer = (startA, startB) => startA < startB + SESSION_MINUTES + BUFFER_MINUTES && startB < startA + SESSION_MINUTES + BUFFER_MINUTES;
+
+// Bookable start times inside one window, given the day's taken session starts
+// (minutes since midnight). Starts on the regular grid; when a held session is
+// in the way, the next start is that session's end + the break, rounded up to
+// the quarter hour (a 9:00 session ending 10:00 frees 10:15).
+function freeStartsInWindow(w, taken) {
+  const s = toMinutes(w.start_time); let e = toMinutes(w.end_time);
+  if (s === null || e === null) return [];
+  if (e === 1439) e = 1440;
+  const out = [];
+  let t = s;
+  while (t + SESSION_MINUTES <= e) {
+    const blocking = taken.filter((b) => clashesWithBuffer(t, b));
+    if (!blocking.length) { out.push(t); t += SLOT_STEP; continue; }
+    const next = Math.max(...blocking) + SESSION_MINUTES + BUFFER_MINUTES;
+    t = Math.ceil(next / 15) * 15;
+  }
   return out;
 }
 
@@ -1536,14 +1609,25 @@ async function computeMonthAvailability(psychologistId, month, ignoreBookingId) 
 
   if (bookingsError) fail(bookingsError);
 
-  const takenInstants = [];
+  // Held sessions as Manila date -> [start minute], so each day can work out
+  // its free starts around them (session + 15-minute break).
+  const takenByDate = {};
+  const addTaken = (iso) => {
+    const local = new Date(new Date(iso).getTime() + 8 * 3600 * 1000);
+    const key = local.toISOString().slice(0, 10);
+    (takenByDate[key] ||= []).push(local.getUTCHours() * 60 + local.getUTCMinutes());
+  };
   for (const b of bookings) {
     if (ignoreBookingId && b.booking_id === ignoreBookingId) continue;
-    takenInstants.push(new Date(b.schedule).getTime());
-    if (b.status === 'reschedule_proposed' && b.proposed_schedule) takenInstants.push(new Date(b.proposed_schedule).getTime());
+    addTaken(b.schedule);
+    if (b.status === 'reschedule_proposed' && b.proposed_schedule) addTaken(b.proposed_schedule);
   }
-  const SESSION_MS = SESSION_MINUTES * 60000;
-  const isTaken = (ms) => takenInstants.some((t) => Math.abs(t - ms) < SESSION_MS);
+  // A session late the previous evening can run past midnight into this day.
+  const takenFor = (dateStr) => {
+    const prev = new Date(`${dateStr}T00:00:00Z`); prev.setUTCDate(prev.getUTCDate() - 1);
+    const prevKey = prev.toISOString().slice(0, 10);
+    return [...(takenByDate[dateStr] || []), ...(takenByDate[prevKey] || []).map((m) => m - 1440)];
+  };
 
   const windowsByDay = {};
   for (const w of windows) {
@@ -1574,14 +1658,28 @@ async function computeMonthAvailability(psychologistId, month, ignoreBookingId) 
 
     const slotSet = new Set();
     const allSlotSet = new Set();
-    for (const w of dayWindows) {
-      for (const mins of windowStarts(w)) {
+    const taken = takenFor(dateStr);
+    // Back-to-back or overlapping windows (9-10 + 10-11) are one block, so the
+    // break applies across them too: 9:00, then 10:15 if it still fits.
+    const blocks = dayWindows
+      .map((w) => ({ s: toMinutes(w.start_time), e: toMinutes(w.end_time) }))
+      .filter((w) => w.s !== null && w.e !== null)
+      .map((w) => ({ s: w.s, e: w.e === 1439 ? 1440 : w.e }))
+      .sort((a, b) => a.s - b.s)
+      .reduce((acc, w) => { const last = acc[acc.length - 1]; if (last && w.s <= last.e) last.e = Math.max(last.e, w.e); else acc.push({ ...w }); return acc; }, [])
+      .map((w) => ({ start_time: minutesLabel(w.s), end_time: w.e === 1440 ? '23:59' : minutesLabel(w.e) }));
+    for (const w of blocks) {
+      // the regular grid (shown as taken when held or past) ...
+      for (const mins of windowStarts(w)) allSlotSet.add(minutesLabel(mins));
+      // ... held sessions themselves ...
+      const ws = toMinutes(w.start_time); const we = toMinutes(w.end_time);
+      for (const t of taken) if (t >= ws && t < we) allSlotSet.add(minutesLabel(t));
+      // ... and the times that are really free around them.
+      for (const mins of freeStartsInWindow(w, taken)) {
         const label = minutesLabel(mins);
         allSlotSet.add(label);
-        const instant = phLocalInstant(dateStr, Math.floor(mins / 60), mins % 60);
-        if (instant > now && !isTaken(instant.getTime())) {
-          slotSet.add(label);
-        }
+        // Same-day times need at least 30 minutes left for payment before they start.
+        if (phLocalInstant(dateStr, Math.floor(mins / 60), mins % 60).getTime() >= now.getTime() + 30 * 60000) slotSet.add(label);
       }
     }
 
@@ -2650,14 +2748,13 @@ app.patch('/admin/lgu-accounts/:id/status', requireAuth, requireRole('admin'), a
 // reactivate/delete reuse the generic /admin/users/:id routes above -- they
 // already work for any role.
 app.get('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data, error } = await supabase
-    .from('User')
-    .select('user_id, name, email, barangay_id, status, created_at, Barangay(name, city)')
-    .eq('role', 'lgu')
-    .order('created_at', { ascending: false });
+  const q = (cols) => supabase.from('User').select(`user_id, name, email, barangay_id, status, created_at, Barangay(${cols})`)
+    .eq('role', 'lgu').order('created_at', { ascending: false });
+  let { data, error } = await q('name, city, contact_number');
+  if (error && /contact_number/.test(error.message)) ({ data, error } = await q('name, city')); // before db/items_11_15.sql
 
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
+  res.json(data.map((u) => ({ ...u, contact_number: u.Barangay?.contact_number || null })));
 });
 
 // POST /admin/lgu-accounts — provisions a barangay's LGU login. One LGU account
@@ -2667,13 +2764,37 @@ app.get('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, re
 const LGU_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LGU_MIN_PASSWORD = 8;
 
+// The barangay's official contact number (db/items_11_15.sql: Barangay.contact_number).
+// Philippine mobile (09XX XXX XXXX / +63 9XX XXX XXXX) or landline with area
+// code (e.g. (032) 123 4567). Stored as typed digits with the leading 0 or +63.
+function cleanPhPhone(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return { error: 'Enter the barangay\'s official contact number.' };
+  if (!/^[0-9+()\-\s]+$/.test(raw)) return { error: 'Use only numbers, spaces, dashes, brackets and +.' };
+  let d = raw.replace(/[^0-9+]/g, '');
+  if (d.startsWith('+63')) d = `0${d.slice(3)}`;
+  else if (d.startsWith('63') && d.length === 12) d = `0${d.slice(2)}`;
+  if (/^09\d{9}$/.test(d)) return { value: d };                 // mobile
+  if (/^0[2-8]\d{7,8}$/.test(d)) return { value: d };           // landline with area code
+  return { error: 'Enter a valid Philippine number, e.g. 0917 123 4567 or (032) 123 4567.' };
+}
+async function setBarangayContact(barangayId, contactNumber) {
+  const { error } = await supabase.from('Barangay').update({ contact_number: contactNumber }).eq('barangay_id', barangayId);
+  if (error && /contact_number/.test(error.message)) return { error: 'The contact number needs the db/items_11_15.sql migration. Please run it in Supabase.', status: 503 };
+  if (error) return { error: error.message, status: 500 };
+  return {};
+}
+
 app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, res) => {
-  const name = String(req.body.name || '').trim();
   const email = String(req.body.email || '').trim().toLowerCase();
   const { password, barangay_id } = req.body;
-  if (!name || !email || !password || !barangay_id) {
-    return res.status(400).json({ error: 'name, email, password, and barangay_id are required' });
+  const phone = cleanPhPhone(req.body.contact_number);
+  if (!email || !password || !barangay_id) {
+    return res.status(400).json({ error: 'contact_number, email, password, and barangay_id are required' });
   }
+  if (phone.error) return res.status(400).json({ error: phone.error });
+  // The login's display name: given, or named after the barangay office.
+  let name = String(req.body.name || '').trim();
   if (!LGU_EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid email address' });
   if (String(password).length < LGU_MIN_PASSWORD) {
     return res.status(400).json({ error: `Password must be at least ${LGU_MIN_PASSWORD} characters` });
@@ -2681,10 +2802,11 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
 
   const { data: barangay, error: barangayError } = await supabase
     .from('Barangay')
-    .select('barangay_id')
+    .select('barangay_id, name')
     .eq('barangay_id', barangay_id)
     .single();
   if (barangayError || !barangay) return res.status(404).json({ error: 'Barangay not found' });
+  if (!name) name = `Barangay ${barangay.name} LGU`;
 
   const { data: existingForBarangay } = await supabase
     .from('User')
@@ -2701,6 +2823,11 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
     return res.status(409).json({ error: 'An account with this email already exists' });
   }
 
+  // Save the barangay's contact number first, so a missing migration stops here
+  // (before any account is created).
+  const contactSaved = await setBarangayContact(barangay_id, phone.value);
+  if (contactSaved.error) return res.status(contactSaved.status).json({ error: contactSaved.error });
+
   const hashedPassword = await bcrypt.hash(password, 10);
   const { data, error } = await supabase
     .from('User')
@@ -2708,7 +2835,24 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
     .select('user_id, name, email, barangay_id, status');
 
   if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json(data[0]);
+  res.status(201).json({ ...data[0], contact_number: phone.value });
+});
+
+// The LGU's own barangay contact number (shown on its profile).
+app.get('/lgu/me/contact', requireAuth, requireRole('lgu'), async (req, res) => {
+  const { data: me } = await supabase.from('User').select('barangay_id').eq('user_id', req.user.user_id).single();
+  const { data, error } = await supabase.from('Barangay').select('contact_number').eq('barangay_id', me?.barangay_id).maybeSingle();
+  if (error) return res.json({ contact_number: null, available: false });
+  return res.json({ contact_number: data?.contact_number || null, available: true });
+});
+app.patch('/lgu/me/contact', requireAuth, requireRole('lgu'), async (req, res) => {
+  const phone = cleanPhPhone(req.body?.contact_number);
+  if (phone.error) return res.status(400).json({ error: phone.error });
+  const { data: me } = await supabase.from('User').select('barangay_id').eq('user_id', req.user.user_id).single();
+  if (!me?.barangay_id) return res.status(404).json({ error: 'No barangay on this account' });
+  const r = await setBarangayContact(me.barangay_id, phone.value);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  return res.json({ contact_number: phone.value });
 });
 
 // PATCH /admin/lgu-accounts/:id — body: { name?, email?, password? }. Contact
@@ -2723,11 +2867,13 @@ app.patch('/admin/lgu-accounts/:id', requireAuth, requireRole('admin'), async (r
   if (password && String(password).length < LGU_MIN_PASSWORD) {
     return res.status(400).json({ error: `Password must be at least ${LGU_MIN_PASSWORD} characters` });
   }
-  if (!name && !email && !password) return res.status(400).json({ error: 'Nothing to update' });
+  const phone = req.body.contact_number === undefined ? null : cleanPhPhone(req.body.contact_number);
+  if (phone?.error) return res.status(400).json({ error: phone.error });
+  if (!name && !email && !password && !phone) return res.status(400).json({ error: 'Nothing to update' });
 
   const { data: target, error: targetError } = await supabase
     .from('User')
-    .select('user_id, role')
+    .select('user_id, role, barangay_id')
     .eq('user_id', req.params.id)
     .single();
   if (targetError || !target) return res.status(404).json({ error: 'LGU account not found' });
@@ -2745,10 +2891,15 @@ app.patch('/admin/lgu-accounts/:id', requireAuth, requireRole('admin'), async (r
     }
   }
 
+  if (phone) {
+    const r = await setBarangayContact(target.barangay_id, phone.value);
+    if (r.error) return res.status(r.status).json({ error: r.error });
+  }
   const updates = {};
   if (name) updates.name = name;
   if (email) updates.email = email;
   if (password) updates.password = await bcrypt.hash(String(password), 10);
+  if (!Object.keys(updates).length) return res.json({ user_id: target.user_id, barangay_id: target.barangay_id, contact_number: phone.value });
 
   const { data, error } = await supabase
     .from('User')
@@ -2757,7 +2908,7 @@ app.patch('/admin/lgu-accounts/:id', requireAuth, requireRole('admin'), async (r
     .select('user_id, name, email, barangay_id, status');
 
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
+  res.json({ ...data[0], ...(phone ? { contact_number: phone.value } : {}) });
 });
 
 // Shared by the LGU's own dashboard and the citywide overview. "Risk" here is
@@ -3707,10 +3858,24 @@ app.post('/lgu/me/care-credits/issue', requireAuth, requireRole('lgu'), async (r
     return res.status(500).json({ error: error.message });
   };
 
+  if (numericAmount > 100000 || Math.round(numericAmount * 100) !== numericAmount * 100) {
+    return res.status(400).json({ error: 'Enter an amount up to ₱100,000 with at most 2 decimals' });
+  }
+  // A reference for this issuance, saved on every credit it creates, plus who issued it.
+  const reference = `CC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  const startedAt = new Date(Date.now() - 2000).toISOString();
+  const tagCredits = async (filter) => {
+    let q = supabase.from('Care_Credit').update({ issued_by: req.user.user_id, reference }).eq('barangay_id', me.barangay_id).is('reference', null).gte('created_at', startedAt).eq('amount', numericAmount);
+    q = filter(q);
+    const { error } = await q;
+    if (error && !/issued_by|reference/.test(error.message)) console.warn('[credits] tag failed:', error.message);
+  };
+  const audit = () => writeAudit({ actor: req.user, action: `Issued Care Credits (₱${numericAmount.toLocaleString()} each, ref ${reference})`, resourceType: 'care_credit', resourceId: resident_id ? Number(resident_id) : null });
+
   if (resident_id) {
     const { data: resident, error: residentError } = await supabase
       .from('User')
-      .select('user_id, barangay_id')
+      .select('user_id, barangay_id, status, name')
       .eq('user_id', resident_id)
       .eq('role', 'resident')
       .single();
@@ -3718,18 +3883,23 @@ app.post('/lgu/me/care-credits/issue', requireAuth, requireRole('lgu'), async (r
     if (resident.barangay_id !== me.barangay_id) {
       return res.status(403).json({ error: 'This resident is not registered under your barangay' });
     }
+    if (resident.status && String(resident.status).toLowerCase() !== 'active') {
+      return res.status(409).json({ error: `${resident.name}'s account is ${resident.status}, so Care Credits can't be issued to it.` });
+    }
 
     const { data, error } = await supabase.rpc('allocate_care_credit_single', {
       p_resident_id: resident_id,
       p_amount: numericAmount,
     });
     if (error) return handleAllocationError(error, res);
+    await tagCredits((q) => q.eq('resident_id', Number(resident_id)));
+    audit();
     sendNotifications({
       user_id: Number(resident_id), title: 'Care Credit received',
       body: `Your barangay gave you a ₱${numericAmount.toLocaleString()} Care Credit. You can use it to pay for a counseling session.`,
       link: '/booking', topic: 'credits', category: 'success',
     });
-    return res.status(201).json({ credits_issued: 1, total_amount: numericAmount, credits: [data] });
+    return res.status(201).json({ credits_issued: 1, total_amount: numericAmount, credits: [data], reference, issued_by: req.user.name || null, issued_at: new Date().toISOString() });
   }
 
   const { data, error } = await supabase.rpc('allocate_care_credits_bulk', {
@@ -3737,6 +3907,9 @@ app.post('/lgu/me/care-credits/issue', requireAuth, requireRole('lgu'), async (r
     p_amount: numericAmount,
   });
   if (error) return handleAllocationError(error, res);
+  await tagCredits((q) => q);
+  audit();
+  if (data && typeof data === 'object') { data.reference = reference; data.issued_by = req.user.name || null; }
   const issued = Array.isArray(data?.credits) ? data.credits : [];
   if (issued.length) {
     sendNotifications(issued.filter((c) => c.resident_id).map((c) => ({
@@ -4925,7 +5098,24 @@ app.get('/admin/bookings', requireAuth, requireRole('admin'), async (req, res) =
 // How long a resident has to pay once the psychologist accepts (hours).
 // Configurable with APPOINTMENT_PAYMENT_HOURS; never later than the session itself.
 const APPOINTMENT_PAYMENT_HOURS = Number(process.env.APPOINTMENT_PAYMENT_HOURS) || 24;
-const paymentDueAt = () => new Date(Date.now() + APPOINTMENT_PAYMENT_HOURS * 3600 * 1000).toISOString();
+// Payment countdown once a psychologist accepts (Asia/Manila dates):
+//   session today            -> 30 minutes
+//   session tomorrow / later -> 2 hours
+// and never later than the session's start. If that leaves less than 30
+// minutes, the appointment can't be accepted for that time (null).
+// APPOINTMENT_PAYMENT_HOURS (old 24 h setting) is no longer used.
+const PAY_WINDOW_SAME_DAY_MIN = 30;
+const PAY_WINDOW_MIN = 120;
+const manilaYmd = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+function paymentDueAt(scheduleIso, now = new Date()) {
+  const start = new Date(scheduleIso).getTime();
+  if (!Number.isFinite(start)) return null;
+  const sameDay = manilaYmd(scheduleIso) === manilaYmd(now);
+  const due = Math.min(now.getTime() + (sameDay ? PAY_WINDOW_SAME_DAY_MIN : PAY_WINDOW_MIN) * 60000, start);
+  if (due - now.getTime() < PAY_WINDOW_SAME_DAY_MIN * 60000) return null;
+  return new Date(due).toISOString();
+}
+const NOT_ENOUGH_PAY_TIME = 'This session starts too soon to leave the resident at least 30 minutes to pay. Propose a later time instead.';
 const fmtWhen = (iso) => new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long', timeStyle: 'short' });
 const fmtDate = (iso) => new Date(iso).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long' });
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' });
@@ -4986,12 +5176,50 @@ async function isOfferedSlot(psychologistId, iso, ignoreBookingId) {
   return Boolean(avail?.[dateStr]?.slots?.includes(label));
 }
 
+// Another held session of this psychologist within a session + 15-minute break
+// of `iso` (used when accepting a request: older requests may predate the break
+// rule). Returns that booking, or null.
+async function bufferConflict(psychologistId, iso, ignoreBookingId) {
+  const start = new Date(iso).getTime();
+  const span = (SESSION_MINUTES + BUFFER_MINUTES) * 60000;
+  const { data } = await supabase.from('Booking')
+    .select('booking_id, schedule, status')
+    .eq('psychologist_id', psychologistId)
+    .in('status', ['confirmed', 'awaiting_payment', 'reschedule_proposed', 'reschedule_accepted'])
+    .gt('schedule', new Date(start - span).toISOString())
+    .lt('schedule', new Date(start + span).toISOString());
+  return (data || []).find((b) => b.booking_id !== Number(ignoreBookingId)) || null;
+}
+
 // Super Admin Appointment Management -- see adminAppointments.js.
+// Super Admin finances (subscription & session earnings, settings, reports) -- see finance.js.
+require('./finance').createFinance({ supabase, app, requireAuth, requireRole, writeAudit, fetchAllRows: (b) => fetchAllRows(b) });
+
 require('./adminAppointments').createAdminAppointments({
   supabase, app, requireAuth, requireRole, fetchAllRows, isOfferedSlot,
   expireUnpaidAppointments: () => expireUnpaidAppointments(), // defined further down
   notifyUser, writeAudit, fmtDate, fmtTime, drName,
   residentLink: RESIDENT_APPT_LINK, psychLink: PSYCH_APPT_LINK, sessionMinutes: SESSION_MINUTES,
+});
+
+// The sentence a resident agrees to when requesting an appointment (shown in
+// the request pop-up too -- keep client/src/components/RequestConsentModal.jsx in step).
+const IDENTITY_STATEMENT_VERSION = 'appt-identity-1.0';
+const identityStatement = (psychName) => `I agree to share my identity (my name and the booking details of this request) with ${psychName ? drName(psychName) : 'this psychologist'} for counseling purposes, for this appointment only.`;
+
+// GET /bookings/:id/identity-consent -- the resident (or the booked
+// psychologist) can see the consent recorded for this appointment.
+app.get('/bookings/:id/identity-consent', requireAuth, async (req, res) => {
+  const { data: b } = await supabase.from('Booking').select('booking_id, resident_id, psychologist_id').eq('booking_id', Number(req.params.id)).maybeSingle();
+  if (!b) return res.status(404).json({ error: 'Appointment not found' });
+  let allowed = req.user.role === 'resident' && b.resident_id === req.user.user_id;
+  if (!allowed && req.user.role === 'psychologist') allowed = (await getOwnPsychologistId(req.user.user_id)) === b.psychologist_id;
+  if (!allowed && req.user.role === 'admin') allowed = true;
+  if (!allowed) return res.status(403).json({ error: 'Not your appointment' });
+  const { data, error } = await supabase.from('Appointment_Identity_Consent')
+    .select('agreed, statement, statement_version, consented_at').eq('booking_id', b.booking_id).maybeSingle();
+  if (error) return res.json({ recorded: false });
+  res.json({ recorded: Boolean(data), ...(data || {}) });
 });
 
 // POST /bookings -- resident requests an appointment. Status: Pending Approval.
@@ -5001,6 +5229,9 @@ app.post('/bookings', requireAuth, requireRole('resident'), async (req, res) => 
   const consultationMode = req.body.consultation_mode || 'online';
   const reason = String(req.body.reason || '').trim().slice(0, 1000) || null;
   if (!psychologist_id || !schedule) return res.status(400).json({ error: 'Choose a date and time first' });
+  if (req.body.identity_consent !== true) {
+    return res.status(400).json({ error: 'Please agree to share your identity with this psychologist for this appointment before sending the request.', code: 'IDENTITY_CONSENT_REQUIRED' });
+  }
   if (!['online', 'face_to_face'].includes(consultationMode)) return res.status(400).json({ error: 'Choose Online or Face-to-Face' });
 
   const { data: psych } = await supabase
@@ -5020,6 +5251,9 @@ app.post('/bookings', requireAuth, requireRole('resident'), async (req, res) => 
       .not('status', 'in', '(cancelled,declined,reschedule_rejected)')
       .gte('schedule', new Date(startMs - span + 1000).toISOString()).lte('schedule', new Date(startMs + span - 1000).toISOString());
     if (mine?.length) return res.status(409).json({ error: 'You already have an appointment at this time. Please choose another schedule.' });
+  }
+  if (!paymentDueAt(schedule)) {
+    return res.status(409).json({ error: 'This time starts too soon — same-day sessions need at least 30 minutes for payment. Please choose another available schedule.' });
   }
   if (!(await isOfferedSlot(psych.psychologist_id, schedule))) {
     return res.status(409).json({ error: 'That time is no longer available. Please choose another schedule.' });
@@ -5042,6 +5276,27 @@ app.post('/bookings', requireAuth, requireRole('resident'), async (req, res) => 
   if (upError) {
     await supabase.from('Booking').update({ status: 'cancelled' }).eq('booking_id', bookingId);
     return rpcError(res, upError);
+  }
+
+  // The resident's identity-sharing consent for THIS appointment (ticked in the
+  // request pop-up). Recorded with the exact statement, date and time.
+  {
+    const { error: consentError } = await supabase.from('Appointment_Identity_Consent').insert([{
+      booking_id: bookingId,
+      resident_id: req.user.user_id,
+      psychologist_id: psych.psychologist_id,
+      agreed: true,
+      statement: identityStatement(psych.User?.name),
+      statement_version: IDENTITY_STATEMENT_VERSION,
+    }]);
+    if (consentError) {
+      if (/Appointment_Identity_Consent/.test(consentError.message)) {
+        console.warn('[consent] Appointment_Identity_Consent table missing -- run db/appointment_identity_consent.sql');
+      } else {
+        await supabase.from('Booking').update({ status: 'cancelled' }).eq('booking_id', bookingId);
+        return res.status(500).json({ error: 'Could not save your consent. Your request was not sent. Please try again.' });
+      }
+    }
   }
 
   await notifyUser(
@@ -5078,8 +5333,18 @@ async function ownPsychologistIdOr404(req, res) {
 app.post('/bookings/:id/accept', requireAuth, requireRole('psychologist'), requireVerifiedPsychologist, async (req, res) => {
   const psychologistId = await ownPsychologistIdOr404(req, res);
   if (!psychologistId) return;
+  let req0Schedule = null;
+  {
+    const { data: req0 } = await supabase.from('Booking').select('schedule').eq('booking_id', Number(req.params.id)).eq('psychologist_id', psychologistId).maybeSingle();
+    req0Schedule = req0?.schedule;
+    if (req0 && !paymentDueAt(req0.schedule)) return res.status(409).json({ error: NOT_ENOUGH_PAY_TIME });
+    const clash = req0 && await bufferConflict(psychologistId, req0.schedule, req.params.id);
+    if (clash) {
+      return res.status(409).json({ error: `This request is within 1 hour 15 minutes of another session (${fmtTime(clash.schedule)}). Sessions need a 15-minute break in between — propose a new time instead.` });
+    }
+  }
   const { data, error } = await supabase.rpc('accept_appointment_request', {
-    p_booking_id: Number(req.params.id), p_psychologist_id: psychologistId, p_due_at: paymentDueAt(),
+    p_booking_id: Number(req.params.id), p_psychologist_id: psychologistId, p_due_at: paymentDueAt(req0Schedule),
   });
   if (error) return rpcError(res, error);
   const p = await appointmentParties(req.params.id);
@@ -5142,8 +5407,15 @@ app.post('/bookings/:id/propose-reschedule', requireAuth, requireRole('psycholog
 // POST /bookings/:id/reschedule-response  { accept: true|false }
 app.post('/bookings/:id/reschedule-response', requireAuth, requireRole('resident'), async (req, res) => {
   const accept = req.body?.accept === true;
+  let dueAt = null;
+  if (accept) {
+    const { data: cur } = await supabase.from('Booking').select('proposed_schedule, schedule').eq('booking_id', Number(req.params.id)).eq('resident_id', req.user.user_id).maybeSingle();
+    const when = cur?.proposed_schedule || cur?.schedule;
+    dueAt = when ? paymentDueAt(when) : null;
+    if (when && !dueAt && !(await hasPaidPayment(Number(req.params.id)))) return res.status(409).json({ error: 'This new time starts too soon to leave 30 minutes for payment. Please reject it and choose another available schedule.' });
+  }
   const { data, error } = await supabase.rpc('respond_appointment_reschedule', {
-    p_booking_id: Number(req.params.id), p_resident_id: req.user.user_id, p_accept: accept, p_due_at: paymentDueAt(),
+    p_booking_id: Number(req.params.id), p_resident_id: req.user.user_id, p_accept: accept, p_due_at: dueAt || new Date(Date.now() + PAY_WINDOW_SAME_DAY_MIN * 60000).toISOString(),
   });
   if (error) return rpcError(res, error);
   const p = await appointmentParties(req.params.id);
@@ -5213,6 +5485,8 @@ async function expireUnpaidAppointments() {
         }
       }
       if (paidNow) continue;
+      // Never cancel a paid appointment (e.g. a payment recorded just now).
+      if (await hasPaidPayment(b.booking_id)) continue;
       const { data: released } = await supabase
         .from('Booking')
         .update({ status: 'cancelled', cancellation_reason: 'payment_deadline', payment_due_at: null, status_changed_at: new Date().toISOString() })
@@ -5232,7 +5506,34 @@ async function expireUnpaidAppointments() {
   }
 }
 setTimeout(expireUnpaidAppointments, 20 * 1000);
-setInterval(expireUnpaidAppointments, 5 * 60 * 1000);
+// Every minute, on the server -- works with nobody signed in.
+setInterval(() => { expireUnpaidAppointments(); remindUnpaidAppointments(); }, 60 * 1000);
+
+async function hasPaidPayment(bookingId) {
+  const { data } = await supabase.from('Payment').select('payment_id').eq('booking_id', bookingId).eq('status', 'paid').limit(1);
+  return Boolean(data?.length);
+}
+
+// One reminder per deadline, sent when 15 minutes (or less) are left.
+async function remindUnpaidAppointments() {
+  try {
+    const now = Date.now();
+    const { data } = await supabase.from('Booking')
+      .select('booking_id, resident_id, schedule, payment_due_at')
+      .in('status', ['awaiting_payment', 'reschedule_accepted'])
+      .gt('payment_due_at', new Date(now).toISOString())
+      .lte('payment_due_at', new Date(now + 15 * 60000).toISOString());
+    if (!data?.length) return;
+    await sendNotifications(data.map((b) => ({
+      user_id: b.resident_id,
+      title: 'Payment due soon',
+      body: `Complete your payment before ${fmtTime(b.payment_due_at)} (${Math.max(1, Math.round((new Date(b.payment_due_at) - now) / 60000))} min left) to keep your appointment on ${fmtDate(b.schedule)} at ${fmtTime(b.schedule)}. Unpaid appointments are cancelled automatically.`,
+      link: RESIDENT_APPT_LINK(b.booking_id),
+      category: 'action_required', topic: 'payments', priority: 'high',
+      dedupe_key: `pay-due:${b.booking_id}:${b.payment_due_at}`,
+    })));
+  } catch (err) { console.error('[appointments] payment reminder failed:', err.message); }
+}
 
 // Asks PayMongo whether a checkout session was paid; if so, records the
 // payment and confirms the appointment (once). Returns { paid, payment }.
@@ -5654,6 +5955,13 @@ app.post('/bookings/:id/cancel', requireAuth, requireRole('resident'), async (re
 app.patch('/bookings/:id/reschedule', requireAuth, requireRole('resident'), async (req, res) => {
   const { schedule } = req.body;
   if (!schedule) return res.status(400).json({ error: 'schedule is required' });
+  {
+    // Same rule as a new booking: an offered, free time with the 15-minute break kept.
+    const { data: own } = await supabase.from('Booking').select('psychologist_id, resident_id').eq('booking_id', Number(req.params.id)).maybeSingle();
+    if (own && own.resident_id === req.user.user_id && !(await isOfferedSlot(own.psychologist_id, schedule, Number(req.params.id)))) {
+      return res.status(409).json({ error: 'That time is no longer available. Please choose another schedule.' });
+    }
+  }
 
   const { data, error } = await supabase.rpc('reschedule_booking', {
     p_booking_id: req.params.id,
@@ -5813,12 +6121,12 @@ app.get('/psychologists/me/notes', requireAuth, requireRole('psychologist'), asy
   res.json(data);
 });
 
-// GET /bookings/:id/notes — session notes, visible to either participant on
-// the booking (see db/session_notes.sql). The psychologist writes them;
-// PUT below also notifies the resident when new notes are saved.
-app.get('/bookings/:id/notes', requireAuth, async (req, res) => {
+// GET /bookings/:id/notes — PRIVATE counseling notes for this session
+// (db/session_notes.sql). Only the booked psychologist can read or write them;
+// the resident and everyone else get 403. In-call chat is never copied here.
+app.get('/bookings/:id/notes', requireAuth, requireRole('psychologist'), async (req, res) => {
   const role = await getBookingParticipantRole(req.params.id, req.user);
-  if (!role) return res.status(403).json({ error: 'You are not part of this session' });
+  if (role !== 'psychologist') return res.status(403).json({ error: 'Only the psychologist for this session can see its notes' });
 
   const { data, error } = await supabase
     .from('Session_Note')
@@ -5851,19 +6159,8 @@ app.put('/bookings/:id/notes', requireAuth, requireRole('psychologist'), async (
   if (findError || !booking) return res.status(404).json({ error: 'Booking not found' });
   if (booking.psychologist_id !== psychologist.psychologist_id) return res.status(403).json({ error: 'This is not your booking' });
 
-  // Fire-and-forget: the resident gets notified every time notes are saved
-  // (new or edited) -- notes are visible to them via GET above, so this is
-  // just the heads-up that there's something new to read.
-  const notifyResident = () => {
-    sendNotifications([{
-      user_id: booking.resident_id,
-      type: 'system',
-      title: 'Session notes added',
-      body: 'Your psychologist added notes from your session.',
-      link: `/session/${req.params.id}`,
-      read: false,
-    }]).then(() => {});
-  };
+  // Notes are private to the psychologist, so the resident is not notified.
+  const notifyResident = () => {};
 
   const { data: existing } = await supabase
     .from('Session_Note')
@@ -5896,8 +6193,37 @@ app.put('/bookings/:id/notes', requireAuth, requireRole('psychologist'), async (
 // real integration with police/EMS/a crisis hotline, so this raises the session
 // urgently for every admin to see and act on, and never claims emergency
 // services were actually contacted.
+// Emergency numbers shown in the escalation pop-up (override with the
+// EMERGENCY_CONTACTS env var: JSON [{ "label": "...", "number": "..." }]).
+const EMERGENCY_CONTACTS = (() => {
+  try { const v = JSON.parse(process.env.EMERGENCY_CONTACTS || 'null'); if (Array.isArray(v) && v.length) return v; } catch { /* default below */ }
+  return [
+    { label: 'National Emergency Hotline (police, fire, ambulance)', number: '911' },
+    { label: 'NCMH Crisis Hotline (24/7, free)', number: '1553' },
+    { label: 'NCMH Crisis Hotline (mobile)', number: '0917-899-8727 / 0966-351-4518' },
+  ];
+})();
+const ESCALATION_REASONS = {
+  self_harm: 'Risk of suicide or self-harm',
+  harm_to_others: 'Risk of harming others',
+  medical: 'Medical emergency',
+  abuse: 'Abuse or violence happening now',
+  other: 'Other immediate danger',
+};
+app.get('/emergency/contacts', requireAuth, (req, res) => res.json({ contacts: EMERGENCY_CONTACTS, reasons: ESCALATION_REASONS }));
+
 app.post('/bookings/:id/escalate', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const { note } = req.body;
+  // From the call panel: a reason (required), details, location and whether the
+  // danger is immediate. Older clients send only { note }.
+  const reasonKey = req.body?.reason;
+  if (reasonKey !== undefined && !ESCALATION_REASONS[reasonKey]) return res.status(400).json({ error: 'Choose the reason for the escalation.' });
+  const details = String(req.body?.note || '').trim().slice(0, 2000);
+  const location = String(req.body?.location || '').trim().slice(0, 300) || null;
+  const immediate = req.body?.immediate_danger === true;
+  if (reasonKey && details.length < 10) return res.status(400).json({ error: 'Describe what is happening (at least 10 characters).' });
+  const note = reasonKey
+    ? `[${ESCALATION_REASONS[reasonKey]}]${immediate ? ' [IMMEDIATE DANGER]' : ''}${location ? ` [Location: ${location}]` : ''} ${details}`
+    : (details || null);
 
   const { data: psychologist, error: psychError } = await supabase
     .from('Psychologist')
@@ -5916,13 +6242,17 @@ app.post('/bookings/:id/escalate', requireAuth, requireRole('psychologist'), asy
   if (findError || !booking) return res.status(404).json({ error: 'Booking not found' });
   if (booking.psychologist_id !== psychologist.psychologist_id) return res.status(403).json({ error: 'This is not your booking' });
 
-  const { data: escalation, error } = await supabase
-    .from('Emergency_Escalation')
-    .insert([{ booking_id: req.params.id, psychologist_id: psychologist.psychologist_id, note: note || null }])
-    .select();
+  const base = { booking_id: req.params.id, psychologist_id: psychologist.psychologist_id, note: note || null };
+  const extra = reasonKey ? { reason: reasonKey, immediate_danger: immediate, location, source: req.body?.source === 'call' ? 'call' : 'session' } : {};
+  let { data: escalation, error } = await supabase.from('Emergency_Escalation').insert([{ ...base, ...extra }]).select();
+  // db/live_calls.sql not run yet: the details are still kept inside the note.
+  if (error && /reason|immediate_danger|location|source/.test(error.message)) {
+    ({ data: escalation, error } = await supabase.from('Emergency_Escalation').insert([base]).select());
+  }
 
   if (error) return res.status(500).json({ error: error.message });
   risk.raiseForResident(booking.resident_id); // critical alert for the resident's barangay
+  writeAudit({ actor: req.user, action: 'Raised an emergency escalation', resourceType: 'booking', resourceId: Number(req.params.id) });
 
   const { data: admins } = await supabase.from('User').select('user_id').eq('role', 'admin');
   if (admins && admins.length > 0) {
@@ -5958,22 +6288,15 @@ app.get('/bookings/:id', requireAuth, async (req, res) => {
   res.json(data);
 });
 
-// POST /bookings/:id/start-call -- whoever joins the session call first rings
-// the other participant with a real-time "Join call" pop-up.
-app.post('/bookings/:id/start-call', requireAuth, async (req, res) => {
-  const ctx = await loadCallContext(req.params.id, req.user);
-  if (ctx.error) return res.status(ctx.status).json({ error: ctx.error });
-  if (ctx.state !== 'open') return res.status(409).json({ error: CALL_STATE_ERRORS[ctx.state], ...ctx.info });
-  const otherUserId = ctx.isPsychologist ? ctx.booking.resident_id : ctx.booking.Psychologist?.user_id;
-  if (otherUserId) {
-    io.to('user-' + otherUserId).emit('call-started', {
-      booking_id: ctx.booking.booking_id,
-      caller_name: req.user.name,
-      caller_role: ctx.isPsychologist ? 'psychologist' : 'resident',
-      psychologist_name: ctx.isPsychologist ? req.user.name : undefined, // older clients
-    });
-  }
-  res.json({ started: true });
+// Incoming-call ringing (Join / Decline, timeout, missed), the in-call room and
+// chat, and group session audio calls -- see liveCalls.js. It also serves
+// POST /bookings/:id/start-call (whoever joins first rings the other person).
+require('./liveCalls').createLiveCalls({
+  supabase, app, io, jwt, requireAuth, requireRole,
+  loadCallContext: (id, user) => loadCallContext(id, user), // defined further down
+  getOwnPsychologistId,
+  sendNotifications: (rows) => sendNotifications(rows),
+  photoUrl: (p) => supabase.storage.from('psychologist-photos').getPublicUrl(p).data.publicUrl,
 });
 
 // ---- Resident Inquiries -------------------------------------------------------
@@ -6111,9 +6434,12 @@ async function markInquiryRead(residentId, psychologistId, readerRole) {
       reader_role: readerRole,
       read_at: readAt,
     });
+    // The reader's own badges (on every device they're signed in on) drop at once.
     if (readerRole === 'psychologist') {
       const psychUserId = await getPsychologistUserId(psychologistId);
       if (psychUserId) io.to(`user-${psychUserId}`).emit('inquiry-updated', { resident_id: Number(residentId) });
+    } else {
+      io.to(`user-${residentId}`).emit('inquiry-updated', { psychologist_id: Number(psychologistId) });
     }
   }
 }
@@ -6479,6 +6805,25 @@ app.get('/psychologists/me/inquiries', requireAuth, requireRole('psychologist'),
   }
   rows.sort((a, b) => new Date(b.last_message_at) - new Date(a.last_message_at));
   res.json(rows);
+});
+
+// GET /residents/me/inquiries/unread-count -- the resident's Messages badge:
+// unread psychologist messages, leaving out conversations they deleted for themselves.
+app.get('/residents/me/inquiries/unread-count', requireAuth, requireRole('resident'), async (req, res) => {
+  const { data, error } = await supabase
+    .from('Inquiry_Message')
+    .select('psychologist_id, created_at')
+    .eq('resident_id', req.user.user_id)
+    .eq('sender_role', 'psychologist')
+    .is('read_at', null);
+  if (error) return res.status(500).json({ error: error.message });
+  const tp = await inqPrivacy.threadPrivacy({ residentId: req.user.user_id });
+  const clearedAt = new Map(tp.rows.map((r) => [r.psychologist_id, r.resident_cleared_at]));
+  const visible = data.filter((m) => { const c = clearedAt.get(m.psychologist_id); return !c || new Date(m.created_at) > new Date(c); });
+  res.json({
+    unread_messages: visible.length,
+    unread_conversations: new Set(visible.map((m) => m.psychologist_id)).size,
+  });
 });
 
 // GET /psychologists/me/inquiries/unread-count -- sidebar badge.
@@ -7900,27 +8245,14 @@ app.delete('/trusted-contacts/:id', requireAuth, async (req, res) => {
   res.json({ deleted: true });
 });
 
-// POST /trusted-contacts/:id/alert — logs a crisis alert for this contact.
-// delivered stays false: no SMS/email provider is wired in yet, so this
-// deliberately does NOT tell the resident their contact was actually notified —
-// only that the request was recorded.
-app.post('/trusted-contacts/:id/alert', requireAuth, async (req, res) => {
-  const { data: contact, error: findError } = await supabase
-    .from('Trusted_Contact')
-    .select('user_id, name')
-    .eq('contact_id', req.params.id)
-    .single();
-
-  if (findError || !contact) return res.status(404).json({ error: 'Contact not found' });
-  if (contact.user_id !== req.user.user_id) return res.status(403).json({ error: 'This is not your contact' });
-
-  const { data, error } = await supabase
-    .from('Crisis_Alert')
-    .insert([{ user_id: req.user.user_id, contact_id: req.params.id, delivered: false }])
-    .select();
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json({ ...data[0], contact_name: contact.name });
+// AI Companion: Connect to Psychologist (online only), crisis incidents and
+// trusted-person alerts (consent-based, real delivery status) -- see companionSupport.js.
+const companionSupport = require('./companionSupport').createCompanionSupport({
+  supabase, app, io, requireAuth, requireRole, isOnline, getOwnPsychologistId,
+  sendNotifications: (rows) => sendNotifications(rows),
+  postInquiryMessage: (args) => postInquiryMessage(args),
+  writeAudit, sendEmail: require('./mailer').sendEmail,
+  photoUrl: (p) => supabase.storage.from('psychologist-photos').getPublicUrl(p).data.publicUrl,
 });
 
 // GET /consent/me -- the logged-in user's consent status for the CURRENT
@@ -7948,8 +8280,15 @@ app.get('/consent/me', requireAuth, async (req, res) => {
   if (!data && applies) {
     const { data: me } = await supabase.from('User').select('terms_accepted_at').eq('user_id', req.user.user_id).maybeSingle();
     const agreedAt = me?.terms_accepted_at ? new Date(me.terms_accepted_at).getTime() : null;
-    const publishedAt = current.published_at || current.effective_date;
-    if (agreedAt && (!publishedAt || new Date(publishedAt).getTime() <= agreedAt)) {
+    // Their agreement still covers every version published since the last
+    // change that required renewed consent (minor updates don't re-ask).
+    let validSince = current.published_at || current.effective_date;
+    if (state.managed && state.valid.size > 1) {
+      const { data: vs } = await supabase.from('Privacy_Policy_Version').select('published_at').in('version', [...state.valid]).eq('status', 'published');
+      const times = (vs || []).map((v) => new Date(v.published_at).getTime()).filter(Number.isFinite);
+      if (times.length) validSince = new Date(Math.min(...times)).toISOString();
+    }
+    if (agreedAt && (!validSince || new Date(validSince).getTime() <= agreedAt)) {
       const recorded = await recordConsent(req.user, 'accepted', {
         version: current.version, optional: cleanOptionalConsents({}, {}), details: { source: 'sign-up agreement (recorded at first login)' },
       });
@@ -8654,6 +8993,39 @@ async function detectCrisisRiskWithModel(transcript, model) {
   } catch {
     return false;
   }
+}
+
+// For a message already flagged as a crisis: is the danger IMMEDIATE (intent,
+// plan, means or a time frame, harm happening now, or about to hurt someone
+// else)? 'critical' -> urgent options at once (and automatic trusted-person
+// alerts if the resident set them up); otherwise 'concern'. Ordinary low mood
+// never gets here (it isn't flagged as a crisis in the first place).
+const IMMEDIATE_DANGER_RE = new RegExp([
+  'kill (my ?self|me)', 'end (it|my life) (all )?(tonight|today|now)', '(going|about|plan(ning)?) to (kill|hurt|end)', 'suicide (plan|note)',
+  'i have (the )?(pills|a knife|a rope|a gun)', 'took (all )?(the |my )?(pills|meds)', 'overdos', 'jump(ing)? off', 'hang(ing)? myself', 'cut(ting)? (my|my ?self) (deep|tonight|now)',
+  '(kill|hurt|stab|shoot) (him|her|them|someone|my )', 'in danger (right )?now', 'he is (hitting|beating) me', 'she is (hitting|beating) me',
+  'magpapakamatay', 'magpakamatay na (ako|ko)', 'papatayin ko', 'tatalon ako', 'iinumin ko (lahat|ang gamot)', 'ngayon(g)? gabi.*(mamatay|magpakamatay)',
+  'maghikog (na )?ko', 'patyon nako', 'patyon ko (siya|sila)', 'mo ambak ko', 'imnon nako (tanan|ang tambal)',
+].join('|'), 'i');
+async function classifyCrisisLevel(message) {
+  if (IMMEDIATE_DANGER_RE.test(message)) return 'critical';
+  if (!process.env.GROQ_API_KEY) return 'concern';
+  try {
+    const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: process.env.GROQ_CLASSIFIER_MODEL || 'llama-3.1-8b-instant',
+        messages: [
+          { role: 'system', content: 'A message (English, Tagalog or Bisaya) was flagged for crisis risk. Decide if the danger is IMMEDIATE: the person states intent, a plan, access to means or a time frame to hurt or kill themselves, has already taken action, harm is happening to them right now, or they are about to hurt someone else. Reply with exactly one word: IMMEDIATE or CONCERN.' },
+          { role: 'user', content: String(message).slice(0, 2000) },
+        ],
+        max_tokens: 5, temperature: 0,
+      }),
+    });
+    const d = await r.json();
+    return /IMMEDIATE/i.test(d?.choices?.[0]?.message?.content || '') ? 'critical' : 'concern';
+  } catch { return 'concern'; }
 }
 
 async function detectCrisisRisk(transcript) {
@@ -9373,6 +9745,7 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   }
 
   const isCrisis = await detectCrisisRisk(message);
+  const riskLevel = isCrisis ? await classifyCrisisLevel(message) : 'none';
 
   // Feeds the AI Effectiveness Tracker's detection rate -- never the message
   // itself, just whether this turn tripped the check. Best-effort: a logging
@@ -9425,6 +9798,12 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
       role: 'system',
       content: 'This message was flagged as possibly involving self-harm, suicide, abuse, or a crisis. Respond with calm, serious, direct empathy -- do not minimize this and do not just suggest a breathing exercise. Clearly and warmly encourage connecting with a licensed psychologist through the app right now.',
     });
+    if (riskLevel === 'critical') {
+      systemMessages.push({
+        role: 'system',
+        content: 'The person may be in IMMEDIATE danger. Keep the reply short and warm. In the first lines: tell them their safety comes first; ask them to call 911 or the NCMH Crisis Hotline 1553 (free, 24/7) now, or go to the nearest hospital; suggest being with or calling someone they trust; and say they can tap "Connect to Psychologist" here to reach a psychologist who is online. If they mention means (pills, a weapon, a high place), gently ask them to move away from it. Remind them you are an AI, not a licensed psychologist or emergency service. Do not lecture or list many techniques.',
+      });
+    }
   }
 
   // The LLM call is attempted first (richer, context-aware replies) and falls
@@ -9528,9 +9907,24 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
     // Conversation keeps going even if the save failed.
   }
 
+  // Crisis incidents (no message text) -- one per conversation, so the same
+  // situation is never alerted twice; automatic trusted-person alerts only for
+  // critical danger and only where the resident agreed to them.
+  let incident = null;
+  let autoAlerts = [];
+  if (isCrisis && req.user.role === 'resident') {
+    try {
+      const r = await companionSupport.recordIncident(req.user, conversationId, riskLevel);
+      incident = r.incident; autoAlerts = r.alerts || [];
+    } catch (err) { console.warn('[companion] incident record failed:', err.message); }
+  }
+
   res.json({
     reply: finalReply,
     crisis_detected: isCrisis,
+    risk_level: riskLevel,
+    incident_id: incident?.incident_id || null,
+    auto_alerts: autoAlerts.map((a) => ({ name: a.name, status: a.status, error: a.error || null })),
     conversation_id: conversationId,
     checked: [...new Set(usedTools.filter(Boolean))],
   });

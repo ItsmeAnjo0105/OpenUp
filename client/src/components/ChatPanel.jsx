@@ -26,7 +26,8 @@ function ChatPanel({ bookingId, myRole }) {
     const socket = io(API_URL);
     // The server joins this socket to the booking's pair thread room after
     // verifying the JWT belongs to one of the booking's participants.
-    socket.emit('join-booking-chat', { bookingId, token: localStorage.getItem('openup_token') });
+    // re-join after every reconnect, or new messages stop arriving
+    socket.on('connect', () => socket.emit('join-booking-chat', { bookingId, token: localStorage.getItem('openup_token') }));
     socket.on('chat-error', ({ error: err }) => setError(err));
     socket.on('new-inquiry-message', (message) => {
       if (pair && (Number(message.resident_id) !== Number(pair.resident_id) || Number(message.psychologist_id) !== Number(pair.psychologist_id))) return;

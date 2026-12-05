@@ -7,6 +7,7 @@ import {
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import ResidentPlansAdmin from '../components/ResidentPlansAdmin';
+import FinanceDashboard from '../components/finance/FinanceDashboard';
 import ConfirmDialog from '../components/ConfirmDialog';
 import SubscriptionPlanModal from '../components/SubscriptionPlanModal';
 import BarangaySubscriptionModal from '../components/BarangaySubscriptionModal';
@@ -479,6 +480,13 @@ function AdminSubscriptions() {
       )}
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
+
+      <section className="mt-10" aria-labelledby="earnings-title">
+        <h2 id="earnings-title" className="font-display text-xl font-semibold">Subscription earnings &amp; payments</h2>
+        <p className="text-sm text-brand-ink/60 mb-4">What was collected, what went to Care Credits, and what the platform actually earned, from verified payment records only.</p>
+        <FinanceDashboard mode="subscriptions" />
+      </section>
+
       <ResidentPlansAdmin />
     </AdminLayout>
   );

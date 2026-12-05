@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { IconBookmark, IconBookmarkFilled, IconClock, IconArrowRight } from '@tabler/icons-react';
 import { categoryByName } from '../../data/resourceCategories';
 import { typeMeta, resourcePath, useBookmarks } from '../../utils/resourceApi';
+import DownloadResourceButton from './DownloadResourceButton';
 
 // One resource in a list. The whole card opens the resource's own page (never a
 // direct download); the bookmark button sits above the card link.
@@ -45,6 +46,7 @@ function ResourceCard({ resource: r, showCategory = false }) {
         <span className="flex items-center gap-2 min-w-0">
           {r.reading_minutes ? <span className="inline-flex items-center gap-1 shrink-0"><IconClock size={13} /> {r.reading_minutes} min</span> : null}
           {r.source_name && r.source_name !== 'OpenUp' && <span className="truncate">{r.source_name}</span>}
+          <DownloadResourceButton resource={r} compact />
         </span>
         <span className="inline-flex items-center gap-1 font-semibold shrink-0" style={{ color: accent }}>
           {meta.action} <IconArrowRight size={14} className="transition-transform group-hover:translate-x-0.5" />

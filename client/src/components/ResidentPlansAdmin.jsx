@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { IconDiamond, IconInfoCircle } from '@tabler/icons-react';
+import { IconDiamond } from '@tabler/icons-react';
 import { API_URL } from '../config';
 import ResidentPlanEditor from './ResidentPlanEditor';
 
@@ -30,7 +30,6 @@ function ResidentPlansAdmin() {
       {data?.available === false && <p className="text-sm text-brand-ink/50">Resident subscriptions are not set up yet.</p>}
       {data?.available && (
         <>
-          {data.mode === 'demo' && <p className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs text-amber-800"><IconInfoCircle size={14} /> Demo mode — payments are simulated and not real revenue.</p>}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
             {[['Plus members', data.summary.plus], ['Premium members', data.summary.premium], ['Pending payment', data.summary.pending], ['Cancelling', data.summary.cancelling],
               [data.mode === 'demo' ? 'Demo payments this month' : 'Collected this month', peso(data.mode === 'demo' ? data.summary.demo_this_month : data.summary.collected_this_month)]].map(([l, v]) => (

@@ -3,6 +3,7 @@ import AdminSidebar from './AdminSidebar';
 import { useAppShell } from '../utils/useAppShell';
 import { useSessionGuard } from '../utils/sessionGuard';
 import SessionLoading from './SessionLoading';
+import DashboardHeader from './DashboardHeader';
 
 // Mirrors LguLayout/PsychologistLayout: owns the auth/role guard once here
 // instead of every Admin page repeating the same check.
@@ -23,10 +24,8 @@ function AdminLayout({ children }) {
         <div className="fixed inset-0 bg-black/40 z-40 md:hidden" onClick={() => setSidebarOpen(false)} />
       )}
 
-      <main className="flex-1 px-8 py-8 overflow-y-auto print:overflow-visible print:p-0">
-        <button onClick={() => setSidebarOpen(true)} className="md:hidden mb-6 text-2xl text-brand-ink/70 print:hidden">
-          ☰
-        </button>
+      <main className="flex-1 px-4 sm:px-8 py-5 sm:py-6 overflow-y-auto print:overflow-visible print:p-0">
+        <DashboardHeader onMenu={() => setSidebarOpen(true)} />
         {children}
       </main>
     </div>

@@ -264,7 +264,9 @@ function createGroupSessions({ supabase, app, requireAuth, requireRole, requireV
     if (gs.session_type === 'face_to_face') return res.status(409).json({ error: 'This is a face-to-face session.' });
     const w = roomWindow(gs);
     if (w === 'not_yet') return res.status(409).json({ error: `The room opens 15 minutes before the start (${fmt(gs.schedule)}).` });
-    if (w === 'closed') return res.status(409).json({ error: 'This session has ended.' });
+    if (w === 'closed' || gs.ended_at) return res.status(409).json({ error: 'This session has ended.' });
+    // Residents join once the host has started the call (late joining is fine).
+    if (!isHost && 'started_at' in gs && !gs.started_at) return res.status(409).json({ error: "The host hasn't started this session yet. You'll get a call pop-up when they do." });
     const roomName = `openup-group-${gs.group_session_id}`;
     const token = jwt.sign({
       aud: 'jitsi', iss: 'chat', sub: process.env.JAAS_APP_ID, room: roomName, exp: Math.floor(Date.now() / 1000) + 60 * 60,

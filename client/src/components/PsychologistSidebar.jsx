@@ -1,9 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { API_URL, authHeader } from '../config';
-import { useUnreadCount } from '../utils/notificationStream';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMessageUnread } from '../utils/messageStream';
 import { playHover, playClick } from '../utils/sound';
-import { confirmLogout } from '../utils/confirm';
 import SidebarNav from './SidebarNav';
 import { useT } from '../utils/i18n';
 
@@ -22,31 +20,14 @@ const groups = [
     item('Wellness Articles', '/psychologist/resources', '✍️', 'bg-rose-400/20'),
     item('Reports', '/psychologist/reports', '📊', 'bg-lime-400/20'),
   ] },
-  { key: 'account', label: 'Account', items: [
-    item('Notifications', '/notifications', '🔔', 'bg-yellow-400/20'),
-    item('Profile', '/settings', '👤', 'bg-fuchsia-400/20'),
-  ] },
 ];
 
 
-function PsychologistSidebar({ user, sidebarOpen, setSidebarOpen }) {
-  const location = useLocation();
-  const navigate = useNavigate();
+function PsychologistSidebar({ sidebarOpen, setSidebarOpen }) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
-  const unreadCount = useUnreadCount();
-  const [inquiryUnread, setInquiryUnread] = useState(0);
-
-  useEffect(() => {
-    // Unread resident messages across all Resident Inquiries conversations.
-    const loadInquiryUnread = () => fetch(`${API_URL}/psychologists/me/inquiries/unread-count`, { headers: authHeader() })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data) setInquiryUnread(data.unread_messages || 0); })
-      .catch(() => {});
-    loadInquiryUnread();
-    const poll = setInterval(loadInquiryUnread, 30000);
-    return () => clearInterval(poll);
-  }, [location.pathname]);
+  // Unread resident messages across all Resident Inquiries conversations (live).
+  const inquiryUnread = useMessageUnread();
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -55,13 +36,7 @@ function PsychologistSidebar({ user, sidebarOpen, setSidebarOpen }) {
     });
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('openup_token');
-    localStorage.removeItem('openup_user');
-    navigate('/', { state: { authMode: 'login' } });
-  };
 
-  const initials = (user.name || '?').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
   return (
     <aside
@@ -111,42 +86,9 @@ function PsychologistSidebar({ user, sidebarOpen, setSidebarOpen }) {
 
       <SidebarNav
         groups={groups} collapsed={collapsed} storageKey="openup_psych_nav_open" label="Psychologist navigation"
-        countFor={(i) => (i.path === '/notifications' ? unreadCount : i.path === '/psychologist/inquiries' ? inquiryUnread : 0)}
+        countFor={(i) => (i.path === '/psychologist/inquiries' ? inquiryUnread : 0)}
       />
 
-      <div className="relative px-3 py-4 mt-1 shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-        {collapsed ? (
-          <div className="flex justify-center mb-2">
-            <span className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-xs font-semibold">
-              {initials}
-            </span>
-          </div>
-        ) : (
-          <>
-            <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">{t('Account')}</p>
-            <div className="flex items-center gap-2.5 px-1 mb-3 min-w-0">
-              <span className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-xs font-semibold shrink-0">
-                {initials}
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-medium truncate">{user.name}</p>
-                <p className="text-[11px] text-white/50 truncate">{t('Psychologist')}</p>
-              </div>
-            </div>
-          </>
-        )}
-        <button
-          onClick={() => { playClick(); confirmLogout(handleLogout); }}
-          onMouseEnter={playHover}
-          className={`interactive-nav w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium text-white/70 hover:bg-white/5 hover:text-white transition-colors ${
-            collapsed ? 'justify-center' : ''
-          }`}
-          title={collapsed ? t('Log out') : undefined}
-        >
-          <span>⏻</span>
-          {!collapsed && <span>{t('Log out')}</span>}
-        </button>
-      </div>
     </aside>
   );
 }

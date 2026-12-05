@@ -1,18 +1,20 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
-  IconArrowLeft, IconSearch, IconCalendarEvent, IconChevronRight, IconUsersGroup, IconMoodSad, IconMoodEmpty,
+  IconSearch, IconCalendarEvent, IconUsersGroup, IconMoodSad, IconMoodEmpty,
   IconCloudRain, IconHeartHandshake, IconUsers, IconMessageCircle2, IconCircleCheck, IconInfoCircle, IconX,
   IconHeadphones, IconMapPin,
 } from '@tabler/icons-react';
 import Layout from '../components/Layout';
+import CounselingTabs from '../components/CounselingTabs';
 import PsychologistCard from '../components/PsychologistCard';
 import PsychologistProfileModal from '../components/PsychologistProfileModal';
 import BookingCalendar from '../components/BookingCalendar';
 import InquiryWidget from '../components/InquiryWidget';
+import RequestConsentModal from '../components/RequestConsentModal';
 import { API_URL, authHeader } from '../config';
-import { confirmAction } from '../utils/confirm';
 import { formatSlotRange } from '../utils/time';
+import { useMessageEvents } from '../utils/messageStream';
 
 const CATEGORIES = [
   { label: 'All', icon: IconUsersGroup },
@@ -80,6 +82,7 @@ function BookCounseling() {
   const [availableOnly, setAvailableOnly] = useState(false);
   const [selected, setSelected] = useState(null);
   const [viewing, setViewing] = useState(null);
+  const [consenting, setConsenting] = useState(false); // identity-sharing consent pop-up
   const [schedule, setSchedule] = useState('');
   const [mode, setMode] = useState('online');
   const [reason, setReason] = useState('');
@@ -102,6 +105,14 @@ function BookCounseling() {
     document.addEventListener('visibilitychange', onFocus);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onFocus); };
   }, []);
+
+  // Online / Offline changes live, without reloading the list.
+  useMessageEvents((e) => {
+    if (e.type !== 'presence') return;
+    const { psychologist_id: pid, online } = e.payload || {};
+    setPsychologists((list) => list.map((p) => (p.psychologist_id === pid ? { ...p, online } : p)));
+    setSelected((p) => (p && p.psychologist_id === pid ? { ...p, online } : p));
+  });
 
   const availableCount = psychologists.filter((p) => p.availability_status?.state === 'available').length;
   const filteredPsychologists = psychologists.filter((p) => {
@@ -138,7 +149,7 @@ function BookCounseling() {
       const res = await fetch(`${API_URL}/bookings`, {
         method: 'POST',
         headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ psychologist_id: selected.psychologist_id, schedule, consultation_mode: mode, reason }),
+        body: JSON.stringify({ psychologist_id: selected.psychologist_id, schedule, consultation_mode: mode, reason, identity_consent: true }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not submit your request. Please try again.');
@@ -157,29 +168,13 @@ function BookCounseling() {
   const requestAppointment = (e) => {
     e.preventDefault();
     if (!schedule) return;
-    confirmAction({
-      title: 'Request Appointment',
-      message: 'Your request will be sent to the psychologist for review. No payment is taken now.',
-      details: [
-        { label: 'Psychologist', value: selected.User?.name },
-        { label: 'Date & time', value: whenLabel(schedule) },
-        { label: 'Consultation', value: MODE_LABEL[mode] },
-        { label: 'Consultation fee', value: `₱${Number(selected.session_price).toLocaleString()}` },
-      ],
-      question: 'Are you sure you want to request this appointment?',
-      cancelLabel: 'Go Back',
-      confirmLabel: 'Yes, Request Appointment',
-      tone: 'important',
-      onConfirm: submitRequest,
-    });
+    setConsenting(true);
   };
 
   return (
     <Layout>
       <div className="max-w-5xl mx-auto">
-        <Link to="/dashboard" className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink/50 hover:text-brand-ink/70 mb-3">
-          <IconArrowLeft size={13} /> Book Counseling
-        </Link>
+        <CounselingTabs />
 
         <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 mb-6">
           <div>
@@ -198,12 +193,6 @@ function BookCounseling() {
                 className="border border-brand-ink/15 rounded-full pl-9 pr-4 py-2 text-sm w-full sm:w-56 bg-brand-surface"
               />
             </div>
-            <Link
-              to="/appointments"
-              className="flex items-center justify-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/20 whitespace-nowrap bg-brand-surface"
-            >
-              <IconCalendarEvent size={14} /> My Appointments <IconChevronRight size={13} />
-            </Link>
           </div>
         </div>
 
@@ -373,6 +362,20 @@ function BookCounseling() {
             </div>
           </div>
         </div>
+      )}
+
+      {consenting && selected && (
+        <RequestConsentModal
+          psychologist={selected}
+          details={[
+            { label: 'Psychologist', value: selected.User?.name },
+            { label: 'Date & time', value: whenLabel(schedule) },
+            { label: 'Consultation', value: MODE_LABEL[mode] },
+            { label: 'Consultation fee', value: '₱' + Number(selected.session_price).toLocaleString() },
+          ]}
+          onCancel={() => setConsenting(false)}
+          onSubmit={async () => { await submitRequest(); setConsenting(false); }}
+        />
       )}
 
       {viewing && (

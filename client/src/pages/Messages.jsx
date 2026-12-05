@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { io } from 'socket.io-client';
+import { subscribeMessages } from '../utils/messageStream';
 import {
   IconMessageCircle2,
   IconSearch,
@@ -102,11 +102,7 @@ function Messages() {
   useEffect(() => {
     load();
     api('/residents/me/messages-privacy').then(setSummary).catch(() => {});
-    const socket = io(API_URL);
-    socket.emit('join-user-channel', { token: localStorage.getItem('openup_token') });
-    socket.on('inquiry-updated', load);
-    socket.on('booking-updated', load);
-    return () => socket.disconnect();
+    return subscribeMessages((e) => { if (['inquiry', 'booking', 'resync'].includes(e.type)) load(); });
   }, [load]);
 
   // Privacy state of the open conversation.

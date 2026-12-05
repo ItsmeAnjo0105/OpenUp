@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
-  IconArrowLeft, IconCalendarEvent, IconClock, IconVideo, IconBuildingHospital, IconCash, IconReceipt,
+  IconCalendarEvent, IconClock, IconVideo, IconBuildingHospital, IconCash, IconReceipt,
   IconCalendarRepeat, IconAlertTriangle, IconWallet, IconCreditCard, IconX, IconCircleCheck,
 } from '@tabler/icons-react';
 import Layout from '../components/Layout';
+import CounselingTabs from '../components/CounselingTabs';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { confirmAction } from '../utils/confirm';
 import { API_URL, authHeader } from '../config';
@@ -170,7 +171,41 @@ function PaymentModal({ booking, credits, paymentMode, onClose, onPaid }) {
   );
 }
 
-function AppointmentCard({ b, highlighted, onPay, onAction }) {
+// Live payment countdown for an accepted appointment. The server cancels it
+// automatically at the deadline (even with this page closed); this only shows
+// the time left and asks the list to refresh when it runs out.
+const pad2 = (n) => String(n).padStart(2, '0');
+function PaymentCountdown({ dueAt, onExpired }) {
+  const due = new Date(dueAt).getTime();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const left = Math.max(0, due - now);
+  const expired = left === 0;
+  useEffect(() => {
+    if (!expired) return undefined;
+    const id = setTimeout(() => onExpired?.(), 4000); // give the server a moment to release it
+    return () => clearTimeout(id);
+  }, [expired, onExpired]);
+  const h = Math.floor(left / 3600000); const m = Math.floor((left % 3600000) / 60000); const sec = Math.floor((left % 60000) / 1000);
+  const urgent = left <= 10 * 60000;
+  if (expired) {
+    return <p role="status" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2.5 mt-3 flex items-start gap-1.5"><IconAlertTriangle size={16} className="shrink-0 mt-px" /> The payment time is up. This appointment is being cancelled and the time slot released.</p>;
+  }
+  return (
+    <div role="timer" aria-live="off" className={`rounded-xl px-3.5 py-3 mt-3 border ${urgent ? 'bg-red-50 border-red-200 text-red-800' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
+      <p className="text-sm">
+        Complete your payment within <span className="font-bold tabular-nums text-base">{pad2(h)}:{pad2(m)}:{pad2(sec)}</span> to secure your appointment.
+      </p>
+      <p className="text-xs mt-1 opacity-80">Payment deadline: {formatWhen(dueAt)} (Philippine time). Unpaid appointments are cancelled automatically.</p>
+      {urgent && <p className="text-xs font-semibold mt-1.5 flex items-center gap-1"><IconAlertTriangle size={13} /> Less than 10 minutes left — pay now to keep this time slot.</p>}
+    </div>
+  );
+}
+
+function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh }) {
   const status = deriveStatus(b);
   const meta = STATUS_META[status];
   const paid = (b.Payment || []).find((p) => p.status === 'paid');
@@ -190,17 +225,22 @@ function AppointmentCard({ b, highlighted, onPay, onAction }) {
             {CONSULTATION_MODE_LABEL[b.consultation_mode] || 'Online'} · <IconCash size={15} /> {peso(fee)}
           </p>
         </div>
-        <span className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${meta.card}`}>{meta.label}</span>
+        <span className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${meta.card}`}>
+          {status === 'cancelled' && b.cancellation_reason === 'payment_deadline' ? 'Cancelled – Payment Deadline Expired'
+            : paid && ['booked', 'confirmed'].includes(status) ? 'Confirmed – Paid' : meta.label}
+        </span>
       </div>
 
       {status === 'pending' && (
         <p className="text-xs text-brand-ink/60 mt-3">Waiting for {name} to review your request. You'll be notified once a decision is made.</p>
       )}
       {NEEDS_PAYMENT.includes(status) && (
-        <p className="text-xs text-amber-800 bg-amber-50 rounded-xl px-3 py-2 mt-3">
-          {status === 'reschedule_accepted' ? 'You accepted the new schedule.' : `${name} accepted your request.`} Please pay to officially confirm it
-          {b.payment_due_at ? ` before ${formatWhen(b.payment_due_at)}` : ''}.
-        </p>
+        <>
+          <p className="text-xs text-brand-ink/65 mt-3">
+            {status === 'reschedule_accepted' ? 'You accepted the new schedule.' : `${name} accepted your request.`} Pay to officially confirm it.
+          </p>
+          {b.payment_due_at && <PaymentCountdown dueAt={b.payment_due_at} onExpired={onRefresh} />}
+        </>
       )}
       {status === 'reschedule_proposed' && b.proposed_schedule && (
         <div className="text-sm bg-violet-50 border border-violet-200 rounded-xl px-3 py-2.5 mt-3">
@@ -276,7 +316,7 @@ function Appointments() {
   // Live updates when the psychologist accepts, declines or proposes a time.
   useEffect(() => {
     const socket = io(API_URL);
-    socket.emit('join-user-channel', { token: localStorage.getItem('openup_token') });
+    socket.on('connect', () => socket.emit('join-user-channel', { token: localStorage.getItem('openup_token') })); // re-join after reconnects
     socket.on('booking-updated', () => setReloadKey((k) => k + 1));
     return () => socket.disconnect();
   }, []);
@@ -338,10 +378,8 @@ function Appointments() {
 
   return (
     <Layout>
-      <div className="max-w-3xl mx-auto">
-        <Link to="/booking" className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink/50 hover:text-brand-ink/70 mb-3">
-          <IconArrowLeft size={13} /> Book Counseling
-        </Link>
+      <div className="max-w-5xl mx-auto">
+        <CounselingTabs />
         <h1 className="font-display text-2xl sm:text-3xl font-semibold">My Appointments</h1>
         <p className="text-brand-ink/60 text-sm mt-1 mb-6">Track your requests, pay for accepted appointments, and see what's coming up.</p>
 
@@ -361,7 +399,7 @@ function Appointments() {
             <h2 className="font-display text-lg font-semibold mb-3">{g.title} <span className="text-brand-ink/40 font-normal text-sm">({groups[g.key].length})</span></h2>
             <div className="space-y-3">
               {groups[g.key].map((b) => (
-                <AppointmentCard key={b.booking_id} b={b} highlighted={b.booking_id === highlightId} onPay={setPaying} onAction={onAction} />
+                <AppointmentCard key={b.booking_id} b={b} highlighted={b.booking_id === highlightId} onPay={setPaying} onAction={onAction} onRefresh={reload} />
               ))}
             </div>
           </section>

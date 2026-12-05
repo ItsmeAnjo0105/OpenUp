@@ -140,7 +140,7 @@ function BookingCalendar({ psychologistId, onSelect }) {
           <p className="text-xs font-medium text-brand-ink/60">
             Times on {new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric' })}
           </p>
-          <p className="text-[11px] text-brand-ink/45 mt-1 mb-2.5">Each session is 1 hour. Pick a time that is open.</p>
+          <p className="text-[11px] text-brand-ink/45 mt-1 mb-2.5">Each session is 1 hour, with a 15-minute break before the next one. Pick a time that is open.</p>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {(availability[selectedDate]?.all_slots || []).map((slot) => {
               const isFree = availability[selectedDate]?.slots?.includes(slot);

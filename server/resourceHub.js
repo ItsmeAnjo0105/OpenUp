@@ -37,6 +37,61 @@ const toEmbed = (v) => {
 };
 const toArray = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean).slice(0, 20);
 
+// ---------------- Downloads ----------------
+const PDFDocument = require('pdfkit');
+const EXT_TYPE = { pdf: 'application/pdf', txt: 'text/plain; charset=utf-8', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', mp3: 'audio/mpeg', m4a: 'audio/mp4', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', epub: 'application/epub+zip' };
+const fileSlug = (t) => (String(t || 'resource').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'resource');
+const extOf = (p) => (String(p || '').match(/\.([a-z0-9]{1,5})$/i)?.[1] || '').toLowerCase();
+function downloadInfo(r) {
+  if (r.file_path) {
+    const ext = extOf(r.file_path) || 'file';
+    return { source: 'file', format: ext.toUpperCase(), filename: `${fileSlug(r.title)}.${ext}`, url: `/resources/${r.resource_id}/download` };
+  }
+  if (r.body && String(r.body).trim()) return { source: 'generated', format: 'PDF', filename: `${fileSlug(r.title)}.pdf`, url: `/resources/${r.resource_id}/download` };
+  return null;
+}
+// A clean A4 PDF of one resource: title, short description, its text (headings,
+// lists, paragraphs), the source and a link back to it.
+function resourcePdf(r) {
+  const doc = new PDFDocument({ size: 'A4', margins: { top: 56, bottom: 56, left: 60, right: 60 }, info: { Title: r.title, Author: r.author || 'OpenUp', Subject: r.description || '', Creator: 'OpenUp' } });
+  const ink = '#1c2420'; const muted = '#5b6660'; const brand = '#2f5d50';
+  doc.fillColor(brand).fontSize(10).font('Helvetica-Bold').text('OpenUp · Wellness Resource', { characterSpacing: 0.5 });
+  doc.moveDown(0.6);
+  doc.fillColor(ink).font('Helvetica-Bold').fontSize(22).text(r.title || 'Resource');
+  if (r.description) { doc.moveDown(0.4); doc.fillColor(muted).font('Helvetica').fontSize(12).text(r.description); }
+  const meta = [r.category, r.author ? `By ${r.author}` : null, r.source_name ? `Source: ${r.source_name}` : null].filter(Boolean).join('  ·  ');
+  if (meta) { doc.moveDown(0.4); doc.fontSize(9.5).fillColor(muted).text(meta); }
+  doc.moveDown(0.8).strokeColor('#d9e2dc').lineWidth(1).moveTo(doc.x, doc.y).lineTo(doc.page.width - 60, doc.y).stroke().moveDown(0.8);
+  const clean = (s) => s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/(^|\s)[*_](\S.*?)[*_](?=\s|$)/g, '$1$2').replace(/\[(.+?)\]\((\/[^)]*)\)/g, '$1').replace(/\[(.+?)\]\((.+?)\)/g, '$1 ($2)').replace(/`/g, '');
+  for (const block of String(r.body || '').replace(/\r/g, '').split(/\n{2,}/)) {
+    const lines = block.split('\n').filter((l) => l.trim());
+    if (!lines.length) continue;
+    const h = /^(#{1,6})\s+(.*)$/.exec(lines[0]);
+    if (h && lines.length === 1) {
+      doc.moveDown(0.3).fillColor(ink).font('Helvetica-Bold').fontSize(h[1].length <= 2 ? 15 : 13).text(clean(h[2])).moveDown(0.3);
+      continue;
+    }
+    for (const raw of lines) {
+      const line = raw.trim();
+      const hh = /^(#{1,6})\s+(.*)$/.exec(line);
+      const num = /^(\d+)[.)]\s+(.*)$/.exec(line);
+      const bul = /^[-*•]\s+(.*)$/.exec(line);
+      if (hh) doc.moveDown(0.3).fillColor(ink).font('Helvetica-Bold').fontSize(13).text(clean(hh[2])).moveDown(0.2);
+      else if (num) doc.fillColor(ink).font('Helvetica').fontSize(11.5).text(`${num[1]}.  ${clean(num[2])}`, { indent: 10, paragraphGap: 3, lineGap: 2 });
+      else if (bul) doc.fillColor(ink).font('Helvetica').fontSize(11.5).text(`•  ${clean(bul[1])}`, { indent: 10, paragraphGap: 3, lineGap: 2 });
+      else if (/^>\s?/.test(line)) doc.fillColor(muted).font('Helvetica-Oblique').fontSize(11.5).text(clean(line.replace(/^>\s?/, '')), { indent: 14, lineGap: 2 });
+      else doc.fillColor(ink).font('Helvetica').fontSize(11.5).text(clean(line), { lineGap: 2.5 });
+    }
+    doc.moveDown(0.6);
+  }
+  const link = r.external_url || r.source_url;
+  if (link) { doc.moveDown(0.4).fillColor(brand).font('Helvetica').fontSize(10.5).text(`More: ${link}`, { link, underline: true }); }
+  doc.moveDown(1.2).fillColor(muted).font('Helvetica').fontSize(8.5)
+    .text('This resource is for general wellness information and does not replace professional counseling. In an emergency call 911 or the NCMH Crisis Hotline 1553.', { align: 'left' })
+    .text(`Downloaded from OpenUp on ${new Date().toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long' })}.`);
+  return doc;
+}
+
 function createResourceHub({ supabase, app, requireAuth, requireRole, upload, requireVerifiedPsychologist, notify = async () => ({}) }) {
   const fileUrl = (p) => (p ? supabase.storage.from('resources').getPublicUrl(p).data.publicUrl : null);
   // Residents see that an article was written by a psychologist and reviewed,
@@ -46,7 +101,11 @@ function createResourceHub({ supabase, app, requireAuth, requireRole, upload, re
       ...r,
       reviewed_contribution: !!r.submitted_by && r.review_status === 'approved',
       file_url: fileUrl(r.file_path),
-      has_download: !!r.file_path,
+      // Every resource with an uploaded file or written content can be
+      // downloaded (GET /resources/:id/download): the file itself, or a PDF
+      // built from this resource's own text. Otherwise it is view-only.
+      has_download: !!(r.file_path || (r.body && String(r.body).trim())),
+      download: downloadInfo(r),
       resource_type: r.resource_type || 'article',
       reading_minutes: r.reading_minutes ?? (r.body ? Math.max(1, Math.round(words(r.body) / 200)) : null),
       tags: r.tags || [],
@@ -93,6 +152,38 @@ function createResourceHub({ supabase, app, requireAuth, requireRole, upload, re
   });
 
   // GET /support-directory -- verified, published services.
+  // GET /resources/:id/download -- the resource's own file (uploaded by an
+  // admin) or, when it has none, a PDF of its own text. Published resources
+  // only (admins may download drafts). The link stays the same when an admin
+  // replaces the file.
+  app.get('/resources/:id/download', async (req, res) => {
+    if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ error: 'Invalid resource' });
+    const { data: r, error } = await supabase.from('Resource').select('*').eq('resource_id', Number(req.params.id)).maybeSingle();
+    if (error) return res.status(500).json({ error: 'Could not prepare the download. Please try again.' });
+    let isAdmin = false;
+    const h = req.headers.authorization || '';
+    if (h.startsWith('Bearer ')) { try { isAdmin = require('jsonwebtoken').verify(h.slice(7), process.env.JWT_SECRET).role === 'admin'; } catch { /* guest */ } }
+    if (!r || (!r.is_published && !isAdmin)) return res.status(404).json({ error: 'Resource not found' });
+    const info = downloadInfo(r);
+    if (!info) return res.status(404).json({ error: 'This resource is available for viewing only. No downloadable file has been added yet.' });
+    res.setHeader('Content-Disposition', `attachment; filename="${info.filename}"; filename*=UTF-8''${encodeURIComponent(info.filename)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    if (info.source === 'file') {
+      const { data: blob, error: dlError } = await supabase.storage.from('resources').download(r.file_path);
+      if (dlError || !blob) return res.status(502).json({ error: 'The file could not be retrieved right now. Please try again later.' });
+      const buf = Buffer.from(await blob.arrayBuffer());
+      res.setHeader('Content-Type', EXT_TYPE[extOf(r.file_path)] || blob.type || 'application/octet-stream');
+      res.setHeader('Content-Length', buf.length);
+      return res.end(buf);
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    const doc = resourcePdf(r);
+    doc.pipe(res);
+    doc.end();
+    return undefined;
+  });
+
   app.get('/support-directory', async (req, res) => {
     const { data, error } = await supabase.from('Support_Directory').select('*').eq('is_published', true).order('name');
     if (error) return res.status(isMissingSchema(error) ? 503 : 500).json({ error: isMissingSchema(error) ? MIGRATION_NOTE : error.message });

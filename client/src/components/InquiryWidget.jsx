@@ -27,7 +27,8 @@ function InquiryWidget({ psychologist, residentId, onClose }) {
     const socket = io(API_URL);
     socketRef.current = socket;
 
-    socket.emit('join-inquiry-chat', { residentId, psychologistId, token: localStorage.getItem('openup_token') });
+    // re-join after every reconnect, or new messages stop arriving
+    socket.on('connect', () => socket.emit('join-inquiry-chat', { residentId, psychologistId, token: localStorage.getItem('openup_token') }));
     socket.on('chat-error', ({ error: err }) => setError(err));
     socket.on('new-inquiry-message', (message) => {
       if (Number(message.psychologist_id) === Number(psychologistId) && Number(message.resident_id) === Number(residentId)) {

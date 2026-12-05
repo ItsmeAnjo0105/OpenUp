@@ -15,10 +15,11 @@ function initials(name) {
 function LguProfile() {
   const [account, setAccount] = useState(null);
   const [barangay, setBarangay] = useState(null);
-  const [form, setForm] = useState({ name: '', email: '', current_password: '', new_password: '' });
+  const [form, setForm] = useState({ name: '', email: '', contact_number: '', current_password: '', new_password: '' });
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [saving, setSaving] = useState(false);
+  const [savedContact, setSavedContact] = useState('');
 
   useEffect(() => {
     fetch(`${API_URL}/users/me`, { headers: authHeader() })
@@ -27,6 +28,11 @@ function LguProfile() {
         if (!ok) { setError(data?.error || 'Could not load your account.'); return; }
         setAccount(data);
         setForm((f) => ({ ...f, name: data.name, email: data.email }));
+        // The barangay's official contact number (replaces the old "Contact name").
+        fetch(`${API_URL}/lgu/me/contact`, { headers: authHeader() })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((c) => { if (c) { setSavedContact(c.contact_number || ''); setForm((f) => ({ ...f, contact_number: c.contact_number || '' })); } })
+          .catch(() => {});
         if (data.barangay_id) {
           fetch(`${API_URL}/barangays`)
             .then((res) => res.json())
@@ -43,6 +49,15 @@ function LguProfile() {
     setSuccess('');
     setSaving(true);
     try {
+      if (form.contact_number.trim() !== savedContact) {
+        const cr = await fetch(`${API_URL}/lgu/me/contact`, {
+          method: 'PATCH', headers: { ...authHeader(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contact_number: form.contact_number.trim() }),
+        });
+        const cd = await cr.json().catch(() => ({}));
+        if (!cr.ok) { setError(cd.error || 'Could not save the contact number.'); setSaving(false); return; }
+        setSavedContact(cd.contact_number); setForm((f) => ({ ...f, contact_number: cd.contact_number }));
+      }
       const payload = { name: form.name, email: form.email };
       if (form.new_password) {
         payload.current_password = form.current_password;
@@ -118,10 +133,11 @@ function LguProfile() {
             className="space-y-4"
           >
             <div>
-              <label className="text-sm font-medium block mb-1">Contact name</label>
+              <label className="text-sm font-medium block mb-1">Barangay contact number</label>
               <input
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                type="tel" inputMode="tel" autoComplete="tel" placeholder="e.g. 0917 123 4567 or (032) 123 4567"
+                value={form.contact_number}
+                onChange={(e) => setForm({ ...form, contact_number: e.target.value })}
                 required
                 className="w-full border border-brand-ink/15 rounded-lg px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-brand-primary"
               />

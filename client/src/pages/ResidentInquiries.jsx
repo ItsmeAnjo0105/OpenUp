@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { io } from 'socket.io-client';
+import { subscribeMessages } from '../utils/messageStream';
 import {
   IconMask,
   IconMessages,
@@ -266,18 +266,15 @@ function ResidentInquiries() {
   // server-side from the real records on each reload. A slow poll + refocus
   // reload also catch time-based changes (e.g. an unpaid request expiring).
   useEffect(() => {
-    const socket = io(API_URL);
-    socket.emit('join-user-channel', { token: localStorage.getItem('openup_token') });
     const refresh = () => {
       loadInquiries();
       if (activeId) loadDetail(activeId);
     };
-    socket.on('inquiry-updated', refresh);
-    socket.on('booking-updated', refresh);
+    const stop = subscribeMessages((e) => { if (['inquiry', 'booking', 'resync'].includes(e.type)) refresh(); });
     const poll = setInterval(refresh, 60000);
     window.addEventListener('focus', refresh);
     return () => {
-      socket.disconnect();
+      stop();
       clearInterval(poll);
       window.removeEventListener('focus', refresh);
     };

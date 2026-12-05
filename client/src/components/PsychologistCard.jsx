@@ -1,12 +1,27 @@
 import { IconUser, IconStar, IconCircleCheck, IconMapPin, IconHeadphones, IconClock, IconCalendarEvent, IconArrowRight, IconMessageCircle2, IconCalendarTime } from '@tabler/icons-react';
 import { formatSlotCompact } from '../utils/time';
 
-// Live status from the server's slot engine (GET /psychologists -> availability_status).
-// "Currently Available" = not in a session right now and at least one slot is
-// still bookable today. Anything else is "Currently Unavailable".
+// Two separate things, never mixed:
+//  - PresenceTag: Online / Offline = is the psychologist signed in and connected
+//    right now (live, from the server's presence tracking).
+//  - AvailabilityLine / AvailabilityTag: open appointment times (slot engine).
+// A psychologist can be Online with no open times, or Offline with open times.
+export function PresenceTag({ online }) {
+  if (online === undefined) return null;
+  return (
+    <span className={`flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full ${online ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200' : 'bg-brand-ink/5 text-brand-ink/55 ring-1 ring-brand-ink/10'}`} title={online ? 'Signed in and active on OpenUp now' : 'Not active on OpenUp right now'}>
+      <span className="relative flex w-2 h-2">
+        {online && <span className="absolute inline-flex w-full h-full rounded-full opacity-60 animate-ping motion-reduce:hidden bg-emerald-500" />}
+        <span className={`relative inline-flex w-2 h-2 rounded-full ${online ? 'bg-emerald-500' : 'bg-brand-ink/30'}`} />
+      </span>
+      {online ? 'Online' : 'Offline'}
+    </span>
+  );
+}
+
 const TAG = {
-  available: { label: 'Currently Available', cls: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200', dot: 'bg-emerald-500', pulse: true },
-  unavailable: { label: 'Currently Unavailable', cls: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', dot: 'bg-amber-500' },
+  available: { label: 'Open times today', cls: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200', dot: 'bg-emerald-500' },
+  unavailable: { label: 'No open times today', cls: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', dot: 'bg-amber-500' },
 };
 
 export function AvailabilityTag({ status }) {
@@ -15,7 +30,6 @@ export function AvailabilityTag({ status }) {
   return (
     <span className={`flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full ${t.cls}`}>
       <span className="relative flex w-2 h-2">
-        {t.pulse && <span className={`absolute inline-flex w-full h-full rounded-full opacity-60 animate-ping motion-reduce:hidden ${t.dot}`} />}
         <span className={`relative inline-flex w-2 h-2 rounded-full ${t.dot}`} />
       </span>
       {t.label}
@@ -29,7 +43,7 @@ export function AvailabilityLine({ status }) {
   return (
     <div className={`text-left mt-3 rounded-xl px-3 py-2.5 text-xs ${slots.length ? 'bg-emerald-50/70' : 'bg-amber-50/70'}`}>
       <p className="flex items-center gap-1.5 font-semibold text-brand-ink/80">
-        <IconCalendarTime size={13} className="shrink-0" /> Available Today
+        <IconCalendarTime size={13} className="shrink-0" /> Open for booking today
       </p>
       {slots.length ? (
         <ul className="flex flex-wrap gap-1 mt-1.5" aria-label="Open times today">
@@ -38,7 +52,10 @@ export function AvailabilityLine({ status }) {
           ))}
         </ul>
       ) : (
-        <p className="text-brand-ink/60 mt-1">No available slots today.</p>
+        <p className="text-brand-ink/60 mt-1">
+          No open times today.
+          {status.next_slot && <> Next opening: {new Date(`${status.next_slot.date}T00:00:00`).toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: 'numeric' })}, {formatSlotCompact(status.next_slot.time)}.</>}
+        </p>
       )}
     </div>
   );
@@ -63,7 +80,7 @@ function PsychologistCard({ psychologist, onBook, onMessage, onView }) {
             <IconCircleCheck size={12} stroke={2} /> Verified
           </span>
         ) : <span />}
-        <AvailabilityTag status={psychologist.availability_status} />
+        <PresenceTag online={psychologist.online} />
       </div>
 
       <div className="flex justify-center pt-2">

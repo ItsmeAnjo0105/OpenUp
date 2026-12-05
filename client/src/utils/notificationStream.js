@@ -68,3 +68,8 @@ export function useUnreadCount() {
   }), []);
   return count;
 }
+
+// Signing out: tell the server at once (Online -> Offline without waiting).
+export function leaveNotificationStream() {
+  try { socket?.emit('leave-user-channel'); } catch { /* not connected */ }
+}

@@ -34,8 +34,12 @@ const MIN_PASSWORD = 8;
 
 // Same checks the server enforces, so mistakes are caught before the
 // confirmation prompt instead of after it.
-function validateAccount({ name, email, password }, { passwordRequired }) {
-  if (!name.trim()) return 'Contact name is required.';
+// Philippine mobile or landline with area code (the server checks the same).
+const PH_PHONE_RE = /^(?:(?:\+?63|0)9\d{9}|0[2-8]\d{7,8})$/;
+const phoneDigits = (v) => String(v || '').replace(/[^0-9+]/g, '');
+function validateAccount({ contact_number: contactNumber, email, password }, { passwordRequired }) {
+  if (!String(contactNumber || '').trim()) return 'Contact number is required.';
+  if (!/^[0-9+()\-\s]+$/.test(contactNumber) || !PH_PHONE_RE.test(phoneDigits(contactNumber))) return 'Enter a valid Philippine contact number, e.g. 0917 123 4567 or (032) 123 4567.';
   if (!EMAIL_RE.test(email.trim())) return 'Enter a valid email address.';
   if (passwordRequired && !password) return 'Password is required.';
   if (password && password.length < MIN_PASSWORD) return `Password must be at least ${MIN_PASSWORD} characters.`;
@@ -54,13 +58,13 @@ function AdminLguAccounts() {
   const [toast, setToast] = useState(null); // { tone: 'success' | 'error', text }
 
   const [onboardOpen, setOnboardOpen] = useState(false);
-  const [onboardForm, setOnboardForm] = useState({ name: '', email: '', password: '', confirm_password: '', barangay_id: '' });
+  const [onboardForm, setOnboardForm] = useState({ contact_number: '', email: '', password: '', confirm_password: '', barangay_id: '' });
   const [onboardError, setOnboardError] = useState('');
   const [onboardSaving, setOnboardSaving] = useState(false);
 
   const [viewTarget, setViewTarget] = useState(null);
   const [manageTarget, setManageTarget] = useState(null);
-  const [manageForm, setManageForm] = useState({ name: '', email: '', password: '' });
+  const [manageForm, setManageForm] = useState({ contact_number: '', email: '', password: '' });
   const [manageError, setManageError] = useState('');
   const [manageSaving, setManageSaving] = useState(false);
 
@@ -103,6 +107,7 @@ function AdminLguAccounts() {
       barangay_name: l.Barangay?.name || `Barangay #${l.barangay_id}`,
       city: l.Barangay?.city,
       contact_name: l.name,
+      contact_number: l.contact_number || null,
       email: l.email,
       account_status: l.status, // 'active' | 'suspended' -- the login itself
       plan: sub?.plan || null,
@@ -156,7 +161,7 @@ function AdminLguAccounts() {
         method: 'POST',
         headers: { ...authHeader(), 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: onboardForm.name.trim(),
+          contact_number: onboardForm.contact_number.trim(),
           email: onboardForm.email.trim(),
           password: onboardForm.password,
           barangay_id: Number(onboardForm.barangay_id),
@@ -183,7 +188,7 @@ function AdminLguAccounts() {
     setOnboardError('');
     setConfirmDialog({
       title: 'Create this LGU account?',
-      message: `A login for ${barangayName(onboardForm.barangay_id)} will be created for ${onboardForm.name.trim()} (${onboardForm.email.trim()}). They can sign in to the barangay dashboard right away.`,
+      message: `A login for ${barangayName(onboardForm.barangay_id)} will be created (${onboardForm.email.trim()}, contact number ${onboardForm.contact_number.trim()}). They can sign in to the barangay dashboard right away.`,
       confirmLabel: 'Yes, create account',
       destructive: false,
       onConfirm: createAccount,
@@ -192,12 +197,12 @@ function AdminLguAccounts() {
 
   const openManage = (row) => {
     setManageTarget(row);
-    setManageForm({ name: row.contact_name, email: row.email, password: '' });
+    setManageForm({ contact_number: row.contact_number || '', email: row.email, password: '' });
     setManageError('');
   };
 
   const manageChanges = manageTarget ? [
-    manageForm.name.trim() !== manageTarget.contact_name && `contact name to "${manageForm.name.trim()}"`,
+    manageForm.contact_number.trim() !== (manageTarget.contact_number || '') && `contact number to ${manageForm.contact_number.trim()}`,
     manageForm.email.trim().toLowerCase() !== String(manageTarget.email).toLowerCase() && `login email to ${manageForm.email.trim()}`,
     manageForm.password && 'the password',
   ].filter(Boolean) : [];
@@ -206,7 +211,7 @@ function AdminLguAccounts() {
     setManageSaving(true);
     try {
       const body = {};
-      if (manageForm.name.trim() !== manageTarget.contact_name) body.name = manageForm.name.trim();
+      if (manageForm.contact_number.trim() !== (manageTarget.contact_number || '')) body.contact_number = manageForm.contact_number.trim();
       if (manageForm.email.trim().toLowerCase() !== String(manageTarget.email).toLowerCase()) body.email = manageForm.email.trim();
       if (manageForm.password) body.password = manageForm.password;
       const res = await fetch(`${API_URL}/admin/lgu-accounts/${manageTarget.user_id}`, {
@@ -388,7 +393,7 @@ function AdminLguAccounts() {
                     <tr key={r.user_id} className={`border-t border-brand-ink/10 ${r.account_status === 'suspended' ? 'bg-red-50/40' : ''}`}>
                       <td className="px-5 py-3">
                         <p className="font-medium">Barangay {r.barangay_name}</p>
-                        <p className="text-xs text-brand-ink/50">{r.contact_name}</p>
+                        <p className="text-xs text-brand-ink/50">{r.contact_number || 'No contact number yet'}</p>
                       </td>
                       <td className="px-5 py-3 text-brand-ink/60 capitalize">{r.plan || '—'}</td>
                       <td className="px-5 py-3 text-brand-ink/60">{r.resident_count}</td>
@@ -479,10 +484,10 @@ function AdminLguAccounts() {
                 )}
               </div>
               <div>
-                <label className="text-xs font-medium text-brand-ink/60 block mb-1">Contact name</label>
+                <label className="text-xs font-medium text-brand-ink/60 block mb-1">Contact number</label>
                 <input
-                  required value={onboardForm.name}
-                  onChange={(e) => setOnboardForm({ ...onboardForm, name: e.target.value })}
+                  required type="tel" inputMode="tel" autoComplete="tel" placeholder="e.g. 0917 123 4567 or (032) 123 4567" value={onboardForm.contact_number}
+                  onChange={(e) => setOnboardForm({ ...onboardForm, contact_number: e.target.value })}
                   className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm"
                 />
               </div>
@@ -531,7 +536,8 @@ function AdminLguAccounts() {
               <button onClick={() => setViewTarget(null)} className="text-brand-ink/40 hover:text-brand-ink/70"><IconX size={18} /></button>
             </div>
             <div className="space-y-3 text-sm">
-              <Row label="Contact" value={`${viewTarget.contact_name} · ${viewTarget.email}`} />
+              <Row label="Contact number" value={viewTarget.contact_number || 'Not set yet'} />
+              <Row label="Login" value={`${viewTarget.contact_name} · ${viewTarget.email}`} />
               <Row label="Login" value={viewTarget.account_status === 'suspended' ? 'Deactivated' : 'Active'} />
               <Row label="Plan" value={viewTarget.plan || '—'} capitalize />
               <Row label="Subscription status" value={(STATUS_META[viewTarget.subscription_status] || STATUS_META.inactive).label} />
@@ -557,10 +563,10 @@ function AdminLguAccounts() {
 
             <form onSubmit={saveManage} className="space-y-3 mb-4">
               <div>
-                <label className="text-xs font-medium text-brand-ink/60 block mb-1">Contact name</label>
+                <label className="text-xs font-medium text-brand-ink/60 block mb-1">Contact number</label>
                 <input
-                  value={manageForm.name}
-                  onChange={(e) => setManageForm({ ...manageForm, name: e.target.value })}
+                  type="tel" inputMode="tel" placeholder="e.g. 0917 123 4567" value={manageForm.contact_number}
+                  onChange={(e) => setManageForm({ ...manageForm, contact_number: e.target.value })}
                   className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm"
                 />
               </div>

@@ -1,9 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { API_URL } from '../config';
-import { useUnreadCount } from '../utils/notificationStream';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMessageUnread } from '../utils/messageStream';
 import { playHover, playClick } from '../utils/sound';
-import { confirmLogout } from '../utils/confirm';
 import SidebarNav from './SidebarNav';
 import { useT } from '../utils/i18n';
 
@@ -16,7 +14,6 @@ const groups = [
   ] },
   { key: 'counseling', label: 'Counseling', items: [
     item('Book Counseling', '/booking', '📅', 'bg-sky-400/20'),
-    item('My Appointments', '/appointments', '🗓️', 'bg-emerald-400/20'),
     item('Group Sessions', '/group-counseling', '👥', 'bg-indigo-400/20'),
   ] },
   { key: 'wellness', label: 'Wellness Tools', items: [
@@ -29,33 +26,21 @@ const groups = [
     item('Resources', '/resources', '📚', 'bg-cyan-400/20'),
   ] },
   { key: 'account', label: 'Account', items: [
-    item('Notifications', '/notifications', '🔔', 'bg-yellow-400/20'),
     item('Subscription Plans', '/resident/subscription', '💎', 'bg-sky-400/20'),
-    item('Profile', '/settings', '👤', 'bg-fuchsia-400/20'),
   ] },
 ];
 // Resource categories and articles keep "Resources" highlighted.
-const isResidentActive = (i, loc) => loc.pathname === i.path || (i.path === '/resources' && loc.pathname.startsWith('/resources/'));
+// My Appointments is a tab of Book Counseling, so it keeps that item highlighted.
+const isResidentActive = (i, loc) => loc.pathname === i.path
+  || (i.path === '/resources' && loc.pathname.startsWith('/resources/'))
+  || (i.path === '/booking' && loc.pathname === '/appointments');
 
 
 function Sidebar({ sidebarOpen, setSidebarOpen }) {
-  const navigate = useNavigate();
   const t = useT();
-  const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
-  const unreadCount = useUnreadCount();
-  const [barangayName, setBarangayName] = useState('');
+  const messageUnread = useMessageUnread();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
 
-  useEffect(() => {
-    if (!user) return;
-    fetch(`${API_URL}/barangays`)
-      .then((res) => res.json())
-      .then((data) => {
-        const match = Array.isArray(data) && data.find((b) => b.barangay_id === user.barangay_id);
-        if (match) setBarangayName(match.name);
-      })
-      .catch(() => {});
-  }, []);
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -64,18 +49,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
     });
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('openup_token');
-    localStorage.removeItem('openup_user');
-    navigate('/', { state: { authMode: 'login' } });
-  };
 
-  const initials = (user?.name || '?')
-    .split(' ')
-    .map((w) => w[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
 
   return (
     <aside
@@ -130,7 +104,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
 
       <SidebarNav
         groups={groups} collapsed={collapsed} storageKey="openup_resident_nav_open" isActive={isResidentActive}
-        countFor={(i) => (i.path === '/notifications' ? unreadCount : 0)}
+        countFor={(i) => (i.path === '/messages' ? messageUnread : 0)}
       />
 
       {!collapsed && (
@@ -146,43 +120,6 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
         </div>
       )}
 
-      <div className="relative px-3 py-4 mt-1 shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-        {user && (
-          collapsed ? (
-            <div className="flex justify-center mb-2">
-              <span className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-xs font-semibold">
-                {initials}
-              </span>
-            </div>
-          ) : (
-            <>
-              <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2">{t('Account')}</p>
-              <div className="flex items-center gap-2.5 px-1 mb-3 min-w-0">
-                <span className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-xs font-semibold shrink-0">
-                  {initials}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium truncate">{user.email}</p>
-                  <p className="text-[11px] text-white/50 truncate">
-                    {barangayName ? `${barangayName} Resident` : 'Resident'}
-                  </p>
-                </div>
-              </div>
-            </>
-          )
-        )}
-        <button
-          onClick={() => { playClick(); confirmLogout(handleLogout); }}
-          onMouseEnter={playHover}
-          className={`interactive-nav w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium text-white/70 hover:bg-white/5 hover:text-white transition-colors ${
-            collapsed ? 'justify-center' : ''
-          }`}
-          title={collapsed ? t('Log out') : undefined}
-        >
-          <span>⏻</span>
-          {!collapsed && <span>{t('Log out')}</span>}
-        </button>
-      </div>
     </aside>
   );
 }

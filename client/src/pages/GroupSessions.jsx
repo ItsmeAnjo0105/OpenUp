@@ -57,8 +57,8 @@ function GroupSessions() {
                     <p className="text-sm text-brand-ink/55">with {s.Psychologist?.User?.name || 'a psychologist'}</p>
                   </div>
                   <div className="flex gap-2">
-                    {s.registered && online && s.room === 'open' && (
-                      <button type="button" onClick={() => navigate(`/group-session/${s.group_session_id}`)} className="text-sm font-semibold px-5 py-2 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark">Join room</button>
+                    {s.registered && (
+                      <button type="button" onClick={() => navigate(`/group-session/${s.group_session_id}`)} className="text-sm font-semibold px-5 py-2 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark">{s.phase === 'live' && online ? 'Open session' : 'View details'}</button>
                     )}
                     {s.registered && s.room === 'not_yet' && (
                       <button type="button" onClick={() => leave(s)} className="text-sm font-medium px-4 py-2 rounded-full border border-brand-ink/15 hover:bg-brand-ink/5">Leave</button>

@@ -22,6 +22,16 @@ const PUBLIC_PATHS = ['/', '/login', '/signup', '/privacy-policy', '/terms', '/p
 const SECTION_ICON = { privacy: IconLock, purpose: IconFileCheck, limits: IconAlertTriangle, rights: IconUserCheck };
 const ROLE_ICON = { resident: IconUser, psychologist: IconStethoscope, lgu: IconBuildingCommunity };
 
+// The server (User_Consent table) decides whether consent is needed. This tab
+// only remembers the last "you're fine" answer for this account, so pages open
+// at once instead of flashing a "checking" screen, and a slow or waking server
+// doesn't lock out someone who already agreed. The server is still asked on
+// every load and still enforces consent on every request.
+const OK_KEY = 'openup_consent_ok';
+const readOk = (userId) => { try { const v = JSON.parse(localStorage.getItem(OK_KEY) || 'null'); return v && v.userId === userId ? v : null; } catch { return null; } };
+const writeOk = (userId, version) => { try { localStorage.setItem(OK_KEY, JSON.stringify({ userId, version })); } catch { /* storage off */ } };
+const clearOk = () => { try { localStorage.removeItem(OK_KEY); } catch { /* storage off */ } };
+
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-PH', { dateStyle: 'medium' }) : '');
 
 // Shield tile + wordmark, as in the approved layout.
@@ -276,11 +286,16 @@ function PrivacyConsentGate({ children }) {
         // server is what enforces consent, so don't lock users out of the app
         // while the backend is still being redeployed.
         if (status === 404) { setResult({ userId, phase: 'ok', info: {} }); return; }
-        if (!ok) { setResult({ userId, phase: 'error', info: { error: data?.error } }); return; }
+        if (!ok) {
+          // Already agreed on this device: don't block on a server hiccup.
+          setResult(readOk(userId) && status >= 500 ? { userId, phase: 'ok', info: {} } : { userId, phase: 'error', info: { error: data?.error } });
+          return;
+        }
         const phase = !data.required ? 'ok' : data.status === 'declined' ? 'declined' : 'required';
+        if (phase === 'ok') writeOk(userId, data.current_version); else clearOk();
         setResult({ userId, phase, info: data });
       })
-      .catch(() => { if (!cancelled) setResult({ userId, phase: 'error', info: {} }); });
+      .catch(() => { if (!cancelled) setResult(readOk(userId) ? { userId, phase: 'ok', info: {} } : { userId, phase: 'error', info: {} }); });
     return () => { cancelled = true; };
   }, [gated, userId, reloadKey]);
 
@@ -292,7 +307,8 @@ function PrivacyConsentGate({ children }) {
 
   if (!gated) return children;
 
-  const current = result && result.userId === userId ? result : null;
+  // Until the server answers, an account that already agreed sees the page right away.
+  const current = result && result.userId === userId ? result : (readOk(userId) ? { userId, phase: 'ok', info: {} } : null);
   if (!current) {
     return <Screen><p className="text-sm text-brand-ink/50">Checking your privacy settings…</p></Screen>;
   }
@@ -301,6 +317,7 @@ function PrivacyConsentGate({ children }) {
   const logout = () => {
     localStorage.removeItem('openup_token');
     localStorage.removeItem('openup_user');
+    clearOk();
     setResult(null);
     navigate('/', { state: { authMode: 'login' } });
   };
@@ -325,6 +342,7 @@ function PrivacyConsentGate({ children }) {
         return;
       }
       setReviewing(false);
+      if (decision === 'accepted') writeOk(userId, data.policy_version || current.info.current_version); else clearOk();
       setResult({ userId, phase: decision === 'accepted' ? 'ok' : 'declined', info: { ...current.info, ...data } });
     } catch {
       setError('Could not reach the server. Check your connection and try again.');

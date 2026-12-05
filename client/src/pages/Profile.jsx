@@ -90,6 +90,31 @@ function Profile() {
     }
   };
 
+  // Notification consent per contact (saved with the date it was given).
+  const toggleConsent = (c, key, value) => {
+    const apply = async () => {
+      setContactError('');
+      try {
+        const res = await fetch(`${API_URL}/trusted-contacts/${c.contact_id}`, {
+          method: 'PATCH', headers: { ...authHeader(), 'Content-Type': 'application/json' }, body: JSON.stringify({ [key]: value }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { setContactError(data.error || 'Could not save this setting.'); return { error: data.error }; }
+        setContacts((prev) => prev.map((x) => (x.contact_id === c.contact_id ? data : x)));
+        return undefined;
+      } catch { setContactError('Could not reach the server.'); return { error: 'Could not reach the server.' }; }
+    };
+    if (!value) { apply(); return; }
+    confirmAction({
+      title: key === 'notify_consent' ? `Allow notifying ${c.name}` : `Automatic alerts to ${c.name}`,
+      message: key === 'notify_consent'
+        ? `OpenUp may send ${c.name} a short message that you may need support, with emergency numbers, when you choose to notify them. They will not see your conversations.`
+        : `If the AI Companion detects you may be in immediate danger, OpenUp will email ${c.name} once for that situation, without waiting for you to press Notify. You can turn this off anytime.`,
+      question: 'Do you agree?', cancelLabel: 'Not now', confirmLabel: 'Yes, I agree', tone: 'important',
+      onConfirm: apply,
+    });
+  };
+
   const confirmRemoveContact = (contactId, name) => {
     setConfirmDialog({
       title: 'Remove Trusted Contact',
@@ -211,13 +236,19 @@ function Profile() {
         {/* Trusted contacts */}
         <section className="bg-brand-surface rounded-2xl shadow-sm p-6">
           <h2 className="font-semibold flex items-center gap-2"><IconUsers size={19} className="text-brand-primary" /> Trusted contacts</h2>
-          <p className="text-xs text-brand-ink/55 mt-1 mb-4">People the AI Crisis Companion can help you alert if you ever need support.</p>
+          <p className="text-xs text-brand-ink/55 mt-1">People OpenUp can tell when you may need support.</p>
+          <div className="mt-3 mb-4 rounded-xl bg-brand-bg/70 px-4 py-3 text-xs text-brand-ink/65 space-y-1">
+            <p className="font-semibold text-brand-ink/80">When and why they may be notified</p>
+            <p>• Only if you allow it for that person below. Nothing is sent without your permission.</p>
+            <p>• When you press <b>Notify</b> in the AI Crisis Companion, or — only if you turn it on — automatically when the companion detects you may be in <b>immediate danger</b> (not for ordinary sad or stressful moments). At most once per situation.</p>
+            <p>• They get an email saying you may need support, with emergency numbers. They never see your conversations. Text messages aren&apos;t available yet, so a contact with only a phone number can&apos;t be notified automatically.</p>
+          </div>
           {contactError && <p role="alert" className="text-sm text-red-700 bg-red-50 rounded-xl px-3 py-2 mb-3">{contactError}</p>}
 
           {contacts.length > 0 ? (
             <ul className="space-y-2 mb-5">
               {contacts.map((c) => (
-                <li key={c.contact_id} className="flex items-center gap-3 rounded-xl border border-brand-ink/10 p-3">
+                <li key={c.contact_id} className="flex flex-wrap items-center gap-3 rounded-xl border border-brand-ink/10 p-3">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-bg text-xs font-semibold text-brand-primary">{(c.name || '?').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase()}</span>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold truncate">{c.name}{c.relationship && <span className="font-normal text-brand-ink/50"> · {c.relationship}</span>}</p>
@@ -227,6 +258,18 @@ function Profile() {
                     </p>
                   </div>
                   <button type="button" onClick={() => confirmRemoveContact(c.contact_id, c.name)} aria-label={`Remove ${c.name}`} className="rounded-full p-2 text-red-600 hover:bg-red-50"><IconTrash size={16} /></button>
+                  {'notify_consent' in c && (
+                    <div className="basis-full pl-12 space-y-1.5">
+                      <label className="flex items-start gap-2 text-xs cursor-pointer">
+                        <input type="checkbox" checked={Boolean(c.notify_consent)} onChange={(e) => toggleConsent(c, 'notify_consent', e.target.checked)} className="mt-0.5 accent-brand-primary" />
+                        <span>I allow OpenUp to notify {c.name} when I ask it to{c.notify_consent_at ? <span className="text-brand-ink/45"> · allowed {new Date(c.notify_consent_at).toLocaleDateString('en-PH', { dateStyle: 'medium' })}</span> : null}</span>
+                      </label>
+                      <label className={`flex items-start gap-2 text-xs ${c.notify_consent ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}>
+                        <input type="checkbox" disabled={!c.notify_consent} checked={Boolean(c.auto_notify_critical)} onChange={(e) => toggleConsent(c, 'auto_notify_critical', e.target.checked)} className="mt-0.5 accent-brand-primary" />
+                        <span>Also notify {c.name} automatically if the AI Companion detects I may be in immediate danger{!c.email ? ' (needs an email address)' : ''}</span>
+                      </label>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import PsychologistLayout from '../components/PsychologistLayout';
@@ -15,6 +15,42 @@ import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 import { toDateKey, STATUS_META } from '../utils/appointmentStatus';
 import { groupOverridesByDate } from '../utils/availabilityGrid';
+import { windowStartTimes, mergeWindows, formatHour12, BUFFER_MINUTES } from '../utils/time';
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+// The 15-minute break rule, and the start times residents can actually book
+// in each weekly window because of it (the server computes the same).
+function BufferSummary({ weeklyWindows }) {
+  const days = WEEKDAYS.map((name, dow) => ({
+    name,
+    windows: weeklyWindows.filter((w) => Number(w.day_of_week) === dow).sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))),
+  })).filter((d) => d.windows.length);
+  return (
+    <div className="bg-brand-surface rounded-2xl shadow-sm p-4 sm:p-5 mb-4">
+      <p className="text-sm font-semibold">{BUFFER_MINUTES}-minute break between sessions</p>
+      <p className="text-xs text-brand-ink/60 mt-1 leading-relaxed">
+        Each session is 1 hour and is followed by a {BUFFER_MINUTES}-minute break that residents can't book. If a session ends at 10:00 AM,
+        the next one starts at 10:15 AM at the earliest. This is checked by the server for every booking, acceptance and reschedule.
+      </p>
+      {days.length > 0 && (
+        <div className="mt-3 space-y-2">
+          {days.map((d) => (
+            <div key={d.name} className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3">
+              <span className="text-xs font-medium text-brand-ink/70 sm:w-24 shrink-0 pt-1">{d.name}</span>
+              <div className="flex flex-wrap gap-1.5">
+                {mergeWindows(d.windows).flatMap((w) => windowStartTimes(w.start_time, w.end_time)).map((t, i) => (
+                  <span key={t + "-" + i} className="text-[11px] font-medium tabular-nums px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200">{formatHour12(t)}</span>
+                ))}
+              </div>
+            </div>
+          ))}
+          <p className="text-[11px] text-brand-ink/45">Bookable start times from your weekly hours. Dates you've customized may differ.</p>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const VIEWS = [
   { value: 'month', label: 'Month' },
@@ -69,6 +105,7 @@ function PsychologistSchedule() {
   const [sessionPrice, setSessionPrice] = useState(null);
   const [error, setError] = useState('');
   const [selectedBooking, setSelectedBooking] = useState(null);
+  const routerNavigate = useNavigate();
   const [moreList, setMoreList] = useState(null); // { dateKey, bookings } | null
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -115,7 +152,7 @@ function PsychologistSchedule() {
   // Live updates: requests, payments and resident answers re-load the calendar.
   useEffect(() => {
     const socket = io(API_URL);
-    socket.emit('join-user-channel', { token: localStorage.getItem('openup_token') });
+    socket.on('connect', () => socket.emit('join-user-channel', { token: localStorage.getItem('openup_token') })); // re-join after reconnects
     socket.on('booking-updated', loadBookings);
     return () => socket.disconnect();
   }, [start.getTime(), end.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -128,14 +165,37 @@ function PsychologistSchedule() {
       .catch(() => {});
   }, [currentDate]);
 
+  // Actual group sessions only (scheduled or held -- never cancelled ones or
+  // placeholders), shown on the calendar as "Group Session" + the title.
+  const [groupSessions, setGroupSessions] = useState([]);
+  useEffect(() => {
+    const loadGroups = () => fetch(`${API_URL}/psychologists/me/group-sessions`, { headers: authHeader() })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => { if (Array.isArray(data)) setGroupSessions(data.filter((g) => g.status !== 'cancelled' && g.schedule && g.topic)); })
+      .catch(() => {});
+    loadGroups();
+    const id = setInterval(loadGroups, 60000);
+    return () => clearInterval(id);
+  }, []);
+
   const bookingsByDate = useMemo(() => {
     const map = {};
     bookings.forEach((b) => {
       const key = toDateKey(b.schedule);
       (map[key] ||= []).push(b);
     });
+    groupSessions.forEach((g) => {
+      const key = toDateKey(g.schedule);
+      (map[key] ||= []).push({ kind: 'group', booking_id: `group-${g.group_session_id}`, group_session_id: g.group_session_id, schedule: g.schedule, topic: g.topic, status: g.status, phase: g.phase });
+    });
+    for (const k of Object.keys(map)) map[k].sort((a, b) => new Date(a.schedule) - new Date(b.schedule));
     return map;
-  }, [bookings]);
+  }, [bookings, groupSessions]);
+  // Clicking a group session opens its details page; appointments open as before.
+  const openEntry = (entry) => {
+    if (entry?.kind === 'group') { routerNavigate(`/group-session/${entry.group_session_id}`); return; }
+    setSelectedBooking(entry);
+  };
 
   const dateOverridesByDate = useMemo(() => groupOverridesByDate(dateOverrides), [dateOverrides]);
 
@@ -203,6 +263,7 @@ function PsychologistSchedule() {
             Changes here take effect immediately -- residents can only book slots inside these windows, and this
             calendar's "working hours" shading updates to match.
           </p>
+          <BufferSummary weeklyWindows={weeklyWindows} />
           <DateOverrideCalendar weeklyWindows={weeklyWindows} onRemoveWeeklyWindow={removeWeeklyWindow} />
         </>
       ) : (
@@ -245,7 +306,7 @@ function PsychologistSchedule() {
             <MonthView
               currentDate={currentDate}
               bookingsByDate={bookingsByDate}
-              onSelectBooking={setSelectedBooking}
+              onSelectBooking={openEntry}
               onShowMore={(dateKey, list) => setMoreList({ dateKey, bookings: list })}
             />
           )}
@@ -255,7 +316,7 @@ function PsychologistSchedule() {
               bookingsByDate={bookingsByDate}
               weeklyWindows={weeklyWindows}
               dateOverridesByDate={dateOverridesByDate}
-              onSelectBooking={setSelectedBooking}
+              onSelectBooking={openEntry}
             />
           )}
           {viewMode === 'day' && (
@@ -264,7 +325,7 @@ function PsychologistSchedule() {
               bookingsByDate={bookingsByDate}
               weeklyWindows={weeklyWindows}
               dateOverridesByDate={dateOverridesByDate}
-              onSelectBooking={setSelectedBooking}
+              onSelectBooking={openEntry}
             />
           )}
         </>
@@ -287,7 +348,7 @@ function PsychologistSchedule() {
                   <AppointmentCard
                     key={b.booking_id}
                     booking={b}
-                    onClick={(booking) => { setMoreList(null); setSelectedBooking(booking); }}
+                    onClick={(booking) => { setMoreList(null); openEntry(booking); }}
                   />
                 ))}
             </div>

@@ -5,6 +5,7 @@ import Settings from './pages/Settings';
 import ResidentSubscription from './pages/ResidentSubscription';
 import MaintenanceBanner from './components/MaintenanceBanner';
 import PrivacyConsentGate from './components/PrivacyConsentGate';
+import CallProvider from './calls/CallProvider';
 import ConfirmHost from './components/ConfirmHost';
 import ToastHost from './components/ToastHost';
 import PrivacyPolicy from './pages/PrivacyPolicy';
@@ -93,6 +94,7 @@ function App() {
       <ToastHost />
       <PreferencesSync />
       <PrivacyConsentGate>
+      <CallProvider>
       <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
@@ -165,6 +167,7 @@ function App() {
       <Route path="/settings" element={<Settings />} />
       <Route path="/resident/subscription" element={<ResidentSubscription />} />
       </Routes>
+      </CallProvider>
       </PrivacyConsentGate>
     </>
   );

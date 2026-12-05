@@ -3,7 +3,7 @@ import {
   IconX, IconUser, IconRosetteDiscountCheck, IconStar, IconBriefcase, IconHeadphones, IconMapPin, IconClock,
   IconCalendarEvent, IconArrowRight, IconMessageCircle2, IconZoomIn,
 } from '@tabler/icons-react';
-import { AvailabilityTag, AvailabilityLine } from './PsychologistCard';
+import { PresenceTag, AvailabilityLine } from './PsychologistCard';
 
 // A resident's fuller look at one psychologist before booking: large photo
 // (tap to enlarge), credentials, full bio, every specialty, consultation types,
@@ -63,7 +63,7 @@ function PsychologistProfileModal({ psychologist: p, onClose, onBook, onMessage,
         <div className="px-6 pb-6">
           <div className="flex items-end justify-between gap-3 -mt-12">
             <Photo url={p.profile_photo_url} name={name} size={96} onZoom={() => setZoom(true)} />
-            <div className="pb-1"><AvailabilityTag status={p.availability_status} /></div>
+            <div className="pb-1"><PresenceTag online={p.online} /></div>
           </div>
 
           <h2 id="psy-profile-name" className="font-display text-xl font-semibold mt-3">{name}</h2>

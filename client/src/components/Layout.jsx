@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import Sidebar from './Sidebar';
 import ReminderBanner from './ReminderBanner';
-import CallNotificationBanner from './CallNotificationBanner';
-import NotificationBell from './NotificationBell';
+import DashboardHeader from './DashboardHeader';
 import { useAppShell } from '../utils/useAppShell';
 import { useSessionGuard } from '../utils/sessionGuard';
 import SessionLoading from './SessionLoading';
@@ -21,7 +20,6 @@ function Layout({ children }) {
   return (
     <div className="flex h-dvh overflow-hidden bg-brand-bg">
       <ReminderBanner />
-      <CallNotificationBanner />
       <Sidebar sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
 
       {sidebarOpen && (
@@ -31,14 +29,8 @@ function Layout({ children }) {
         />
       )}
 
-      <main className="flex-1 px-8 py-10 overflow-y-auto">
-        <div className="flex justify-end -mt-4 mb-2"><NotificationBell /></div>
-        <button
-          onClick={() => setSidebarOpen(true)}
-          className="md:hidden mb-6 text-2xl text-brand-ink/70"
-        >
-          ☰
-        </button>
+      <main className="flex-1 px-4 sm:px-8 py-5 sm:py-6 overflow-y-auto">
+        <DashboardHeader onMenu={() => setSidebarOpen(true)} />
         {children}
       </main>
     </div>

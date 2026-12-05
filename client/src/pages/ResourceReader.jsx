@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
-  IconArrowLeft, IconBookmark, IconBookmarkFilled, IconDownload, IconExternalLink, IconClock, IconUser, IconCalendar, IconShieldCheck, IconArrowRight,
+  IconArrowLeft, IconBookmark, IconBookmarkFilled, IconExternalLink, IconClock, IconUser, IconCalendar, IconShieldCheck, IconArrowRight,
 } from '@tabler/icons-react';
 import Layout from '../components/Layout';
 import CategoryArt from '../components/resources/CategoryArt';
 import RichText from '../components/resources/RichText';
+import DownloadResourceButton from '../components/resources/DownloadResourceButton';
 import GuidedActivity from '../components/resources/GuidedActivity';
 import ResourceCard from '../components/resources/ResourceCard';
 import { categoryByName } from '../data/resourceCategories';
@@ -97,11 +98,7 @@ function ResourceReader() {
                   {saved ? <IconBookmarkFilled size={16} /> : <IconBookmark size={16} />} {saved ? 'Saved' : 'Save'}
                 </button>
               )}
-              {r.has_download && (
-                <a href={r.file_url} target="_blank" rel="noopener noreferrer" download className="inline-flex items-center gap-1.5 text-sm font-medium px-4 py-2 rounded-full border border-brand-ink/15 hover:border-brand-primary/50 hover:bg-brand-primary/5 transition-colors">
-                  <IconDownload size={16} /> Download
-                </a>
-              )}
+              <DownloadResourceButton resource={r} />
             </div>
 
             {r.embed_url && (

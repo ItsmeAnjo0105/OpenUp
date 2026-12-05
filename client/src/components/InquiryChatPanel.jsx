@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { IconSend2, IconChecks, IconCheck } from '@tabler/icons-react';
+import { IconSend2, IconChecks, IconCheck, IconClock, IconAlertCircle, IconRefresh, IconX } from '@tabler/icons-react';
 import { API_URL, authHeader } from '../config';
 
 function dayLabel(iso) {
@@ -29,7 +29,6 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const bottomRef = useRef(null);
   const onActivityRef = useRef(onActivity);
@@ -38,6 +37,18 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
   const messagesUrl = myRole === 'psychologist'
     ? `${API_URL}/psychologists/me/inquiries/${residentId}/messages`
     : `${API_URL}/inquiries/${psychologistId}/messages`;
+
+  // Merge a fresh server copy with what's on screen: a reload that started
+  // before a send (or a live message) finished must not wipe that message, so
+  // saved messages are combined by id and kept in time order; messages still
+  // sending (or failed) stay at the end.
+  const keepLocal = (server, prev) => {
+    const byId = new Map();
+    for (const m of prev) if (!m.client_status) byId.set(m.message_id, m);
+    for (const m of server) byId.set(m.message_id, m); // server copy wins (read receipts)
+    const saved = [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at) || (a.message_id > b.message_id ? 1 : -1));
+    return [...saved, ...prev.filter((m) => m.client_status)];
+  };
 
   useEffect(() => {
     // Callers remount this per thread (key=...), so state starts fresh.
@@ -48,7 +59,7 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
       .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
       .then(({ ok, data }) => {
         if (cancelled) return;
-        if (ok && Array.isArray(data)) setMessages(data);
+        if (ok && Array.isArray(data)) { setMessages((prev) => keepLocal(data, prev)); setError(''); }
         else setError(data?.error || 'Could not load messages.');
       })
       .catch(() => !cancelled && setError('Could not load messages.'))
@@ -57,16 +68,23 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
     load();
 
     const socket = io(API_URL);
-    socket.emit('join-inquiry-chat', {
-      residentId,
-      psychologistId: myRole === 'resident' ? psychologistId : undefined,
-      token: localStorage.getItem('openup_token'),
+    let connectedBefore = false;
+    // Join on EVERY connect: after a dropped connection the server has forgotten
+    // this socket's room, so without re-joining no new messages would arrive.
+    socket.on('connect', () => {
+      socket.emit('join-inquiry-chat', {
+        residentId,
+        psychologistId: myRole === 'resident' ? psychologistId : undefined,
+        token: localStorage.getItem('openup_token'),
+      });
+      if (connectedBefore) load(); // catch up on anything sent while offline
+      connectedBefore = true;
     });
     socket.on('chat-error', ({ error: err }) => setError(err));
     socket.on('new-inquiry-message', (message) => {
       if (Number(message.resident_id) !== Number(residentId)) return;
       if (myRole === 'resident' && Number(message.psychologist_id) !== Number(psychologistId)) return;
-      setMessages((prev) => (prev.some((m) => m.message_id === message.message_id) ? prev : [...prev, message]));
+      setMessages((prev) => (prev.some((m) => m.message_id === message.message_id) ? prev : [...prev.filter((m) => !m.client_status), message, ...prev.filter((m) => m.client_status)]));
       // Seeing it live while the thread is open counts as reading it.
       if (message.sender_role !== myRole) {
         load();
@@ -75,7 +93,7 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
     });
     socket.on('inquiry-read', ({ reader_role: readerRole, read_at: readAt }) => {
       if (readerRole === myRole) return;
-      setMessages((prev) => prev.map((m) => (m.sender_role === myRole && !m.read_at ? { ...m, read_at: readAt } : m)));
+      setMessages((prev) => prev.map((m) => (m.sender_role === myRole && !m.read_at && !m.client_status ? { ...m, read_at: readAt } : m)));
     });
 
     return () => {
@@ -88,31 +106,45 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages]);
 
-  const send = async (e) => {
-    e.preventDefault();
-    const body = draft.trim();
-    if (!body || sending) return;
-    setSending(true);
-    setError('');
+  // Shown at once as "Sending…", replaced by the saved message (or marked
+  // "Failed" with Retry). The server's copy may arrive over the socket first;
+  // either way it's added only once (matched by message_id).
+  const tempSeq = useRef(0);
+  const deliver = async (tempId, body) => {
+    setMessages((prev) => prev.map((m) => (m.message_id === tempId ? { ...m, client_status: 'sending' } : m)));
     try {
       const res = await fetch(messagesUrl, {
         method: 'POST',
         headers: { ...authHeader(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ body }),
       });
-      const data = await res.json();
-      if (!res.ok) { setError(data.error || 'Could not send that.'); return; }
-      setDraft('');
-      setMessages((prev) => (prev.some((m) => m.message_id === data.message_id) ? prev : [...prev, data]));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not send that.');
+      setMessages((prev) => {
+        const rest = prev.filter((m) => m.message_id !== tempId);
+        return rest.some((m) => m.message_id === data.message_id) ? rest : [...rest.filter((m) => !m.client_status), data, ...rest.filter((m) => m.client_status)];
+      });
       onActivityRef.current?.();
-    } catch {
-      setError('Could not reach the server.');
-    } finally {
-      setSending(false);
+    } catch (err) {
+      setMessages((prev) => prev.map((m) => (m.message_id === tempId ? { ...m, client_status: 'failed', fail_reason: err.message === 'Failed to fetch' ? 'No connection' : err.message } : m)));
     }
   };
 
-  const lastMineId = [...messages].reverse().find((m) => m.sender_role === myRole)?.message_id;
+  const send = (e) => {
+    e.preventDefault();
+    const body = draft.trim();
+    if (!body) return;
+    tempSeq.current += 1;
+    const tempId = `tmp-${Date.now()}-${tempSeq.current}`;
+    setDraft('');
+    setError('');
+    setMessages((prev) => [...prev, { message_id: tempId, sender_role: myRole, body, created_at: new Date().toISOString(), read_at: null, client_status: 'sending' }]);
+    deliver(tempId, body);
+  };
+  const retry = (m) => deliver(m.message_id, m.body);
+  const discard = (m) => setMessages((prev) => prev.filter((x) => x.message_id !== m.message_id));
+
+  const lastMineId = [...messages].reverse().find((m) => m.sender_role === myRole && !m.client_status)?.message_id;
 
   return (
     <div className={`bg-brand-surface flex flex-col min-h-0 ${className}`}>
@@ -146,20 +178,32 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
                   className={`max-w-[78%] text-sm px-3.5 py-2 rounded-2xl whitespace-pre-wrap break-words ${
                     mine ? 'text-white rounded-br-md' : 'bg-brand-surface text-brand-ink rounded-bl-md shadow-sm'
                   }`}
-                  style={mine ? { backgroundColor: '#2b4d3f' } : { border: '1px solid rgba(28,36,32,0.06)' }}
+                  style={mine ? { backgroundColor: m.client_status === 'failed' ? '#7f2d2d' : '#2b4d3f', opacity: m.client_status === 'sending' ? 0.75 : 1 } : { border: '1px solid rgba(28,36,32,0.06)' }}
                 >
                   {m.body}
                   <span className={`flex items-center justify-end gap-1 text-[10px] mt-1 ${mine ? 'text-white/60' : 'text-brand-ink/40'}`}>
                     {new Date(m.created_at).toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' })}
-                    {mine && (m.read_at
-                      ? <IconChecks size={12} className="text-emerald-300" aria-label="Read" />
-                      : <IconCheck size={12} aria-label="Sent" />)}
+                    {mine && (m.client_status === 'sending'
+                      ? <IconClock size={12} aria-label="Sending" />
+                      : m.client_status === 'failed'
+                        ? <IconAlertCircle size={12} className="text-red-200" aria-label="Failed" />
+                        : m.read_at
+                          ? <IconChecks size={12} className="text-emerald-300" aria-label="Seen" />
+                          : <IconCheck size={12} aria-label="Sent" />)}
                   </span>
                 </div>
               </div>
+              {m.client_status === 'sending' && <p className="text-[10px] text-brand-ink/40 text-right mr-1 mt-0.5">Sending…</p>}
+              {m.client_status === 'failed' && (
+                <p className="flex items-center justify-end gap-2 text-[10px] text-red-600 mr-1 mt-0.5">
+                  Failed to send{m.fail_reason ? ` (${m.fail_reason})` : ''}.
+                  <button type="button" onClick={() => retry(m)} className="inline-flex items-center gap-0.5 font-semibold underline"><IconRefresh size={11} /> Retry</button>
+                  <button type="button" onClick={() => discard(m)} className="inline-flex items-center gap-0.5 text-brand-ink/50"><IconX size={11} /> Remove</button>
+                </p>
+              )}
               {mine && m.message_id === lastMineId && (
                 <p className="text-[10px] text-brand-ink/40 text-right mr-1 mt-0.5">
-                  {m.read_at ? `Seen ${new Date(m.read_at).toLocaleString('en-PH', { dateStyle: 'short', timeStyle: 'short' })}` : 'Delivered'}
+                  {m.read_at ? `Seen ${new Date(m.read_at).toLocaleString('en-PH', { dateStyle: 'short', timeStyle: 'short' })}` : 'Sent'}
                 </p>
               )}
             </div>
@@ -182,7 +226,7 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
         />
         <button
           type="submit"
-          disabled={!draft.trim() || sending}
+          disabled={!draft.trim()}
           className="interactive flex items-center gap-1.5 h-10 px-4 rounded-full text-white text-sm font-medium shrink-0 disabled:opacity-40"
           style={{ backgroundColor: '#2b4d3f' }}
         >

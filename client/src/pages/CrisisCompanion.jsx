@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { IconHistory, IconPlus, IconTrash, IconX, IconInfoCircle, IconArrowUpRight, IconSearch } from '@tabler/icons-react';
+import { Link } from 'react-router-dom';
+import { IconHistory, IconPlus, IconTrash, IconX, IconInfoCircle, IconArrowUpRight, IconSearch, IconStethoscope, IconLifebuoy } from '@tabler/icons-react';
+import ConnectPsychologistModal from '../components/companion/ConnectPsychologistModal';
+import SupportOptions from '../components/companion/SupportOptions';
 import { confirmAction } from '../utils/confirm';
 import Layout from '../components/Layout';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -93,34 +95,44 @@ const QUICK_QUESTIONS = [
 ];
 const RECORDS_HINT = /appointment|schedule|sched|session|mood|emotion|assessment|journal|notification|message|inquir|credit|book|summar|history|naa ba|may .*ba|unsaon|saan|asa/i;
 
+// Layout: on wide screens, past conversations on the left and a tall chat on
+// the right; on phones, one column with History in a sheet. The input stays
+// pinned at the bottom of the chat. The latest conversation reopens on load,
+// so residents can simply continue where they left off.
 function CrisisCompanion() {
   const [messages, setMessages] = useState([GREETING]);
   const [conversationId, setConversationId] = useState(null);
   const [preference, setPreference] = useState(null);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [crisisDetected, setCrisisDetected] = useState(false);
-  const [matching, setMatching] = useState(false);
-  const [crisisStatus, setCrisisStatus] = useState(null);
-  const [contacts, setContacts] = useState([]);
-  const [emergencyContacts, setEmergencyContacts] = useState([]);
-  const [alertedIds, setAlertedIds] = useState([]);
-  const [alertError, setAlertError] = useState('');
+  const [risk, setRisk] = useState('none'); // none | concern | critical (this conversation)
+  const [incidentId, setIncidentId] = useState(null);
+  const [autoAlerts, setAutoAlerts] = useState([]);
   const [rating, setRating] = useState(null);
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [conversations, setConversations] = useState([]);
+  const [conversations, setConversations] = useState(null);
   const [historyError, setHistoryError] = useState('');
   const [loadingConversation, setLoadingConversation] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [aiAllowed, setAiAllowed] = useState(null);
-  const bottomRef = useRef(null);
-  const navigate = useNavigate();
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [chipsOpen, setChipsOpen] = useState(false);
+  const scrollRef = useRef(null);
+  const stickToBottom = useRef(true);
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
 
+  // Follow new messages only while the reader is already at the bottom (or
+  // just sent something), so scrolling up to reread isn't interrupted.
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (el) stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    const el = scrollRef.current;
+    if (el && stickToBottom.current) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [messages, sending]);
 
   // null = not set up on the server (treated as allowed); true/false otherwise.
   useEffect(() => {
@@ -130,36 +142,6 @@ function CrisisCompanion() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    if (!crisisDetected || !user) return;
-    fetch(`${API_URL}/trusted-contacts`, { headers: authHeader() })
-      .then((res) => res.json())
-      .then((data) => { if (Array.isArray(data)) setContacts(data); })
-      .catch(() => {});
-    fetch(`${API_URL}/emergency-contacts`)
-      .then((res) => res.json())
-      .then((data) => { if (Array.isArray(data)) setEmergencyContacts(data); })
-      .catch(() => {});
-  }, [crisisDetected]);
-
-  const handleAlertContact = async (contactId) => {
-    setAlertError('');
-    try {
-      const res = await fetch(`${API_URL}/trusted-contacts/${contactId}/alert`, {
-        method: 'POST',
-        headers: authHeader(),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAlertError(data.error || 'Could not log this alert.');
-        return;
-      }
-      setAlertedIds((prev) => [...prev, contactId]);
-    } catch {
-      setAlertError('Could not reach the server.');
-    }
-  };
-
   // The companion sends messages to an AI service, so it needs the user's
   // separate "AI Crisis Companion" permission, asked the first time they write.
   const askAiConsent = () => confirmAction({
@@ -167,9 +149,9 @@ function CrisisCompanion() {
     message: 'The companion is an automated, AI-assisted tool. It is not a licensed psychologist and does not replace professional care or emergency services.',
     details: [
       { label: 'Your messages', value: 'Sent to an AI service to generate replies, and saved to your account so you can return to them. You can delete conversations anytime.' },
-      { label: 'Your OpenUp records', value: 'When you ask about them (e.g. your mood this week or next appointment), only the records needed to answer are looked up from your own account and sent to the AI service.' },
+      { label: 'Your OpenUp records', value: 'When you ask about them (e.g. your mood this week or next appointment), only the records needed to answer are looked up from your own account and sent to the AI service. Psychologists\' session notes are never used.' },
       { label: 'Who sees them', value: 'Only you. Psychologists and barangay staff cannot read your conversations.' },
-      { label: 'If you may be in danger', value: 'The companion shows crisis hotlines and offers to connect you with an available psychologist.' },
+      { label: 'If you may be in danger', value: 'The companion shows crisis hotlines, lets you connect to a psychologist who is online, and can notify a trusted person you allowed.' },
     ],
     question: 'Allow your messages to be processed by the AI service? You can turn this off later in Privacy Settings.',
     confirmLabel: 'Allow and continue',
@@ -199,6 +181,7 @@ function CrisisCompanion() {
     if (aiAllowed === false && !(await askAiConsent())) return;
 
     const newMessages = [...messages, { role: 'user', content: text }];
+    stickToBottom.current = true;
     setMessages(newMessages);
     if (fromInput) setInput('');
     setSending(true);
@@ -211,30 +194,28 @@ function CrisisCompanion() {
       });
       const data = await res.json();
       if (data.code === 'AI_CONSENT_REQUIRED') {
-        // Permission was turned off elsewhere: put the message back and ask.
         setMessages(messages);
         if (fromInput) setInput(text);
         setAiAllowed(false);
         return;
       }
-
       if (data.code === 'AI_DAILY_LIMIT') {
-        // Daily limit reached (never applies to a message that looks like a crisis).
-        // Keep help visible; mention plans gently, without pressure.
         setMessages([...newMessages, {
           role: 'assistant',
-          content: `You've reached today's ${data.limit} AI messages — they reset at midnight. If you're struggling right now, please call NCMH 1553 (free, 24/7) or [find a psychologist](/booking) — and if you tell me you're in danger or thinking of hurting yourself, I will still answer. Your [Mood Tracker](/mood-tracker), [Voice Journal](/voice-journal) and [wellness resources](/resources) are always free. If you'd like more daily messages, you can see the [OpenUp plans](/resident/subscription).`,
+          content: `You've reached today's ${data.limit} AI messages — they reset at midnight. If you're struggling right now, please call NCMH 1553 (free, 24/7) or tap Connect to Psychologist above — and if you tell me you're in danger or thinking of hurting yourself, I will still answer. Your [Mood Tracker](/mood-tracker), [Voice Journal](/voice-journal) and [wellness resources](/resources) are always free. If you'd like more daily messages, you can see the [OpenUp plans](/resident/subscription).`,
         }]);
         return;
       }
-
       if (!res.ok || !data.reply) {
         setMessages([...newMessages, { role: 'assistant', content: "Sorry, I couldn't respond just now. Please try again in a moment." }]);
         return;
       }
-      setMessages([...newMessages, { role: 'assistant', content: data.reply, checked: data.checked || [] }]);
-      if (data.crisis_detected) setCrisisDetected(true);
-      if (data.conversation_id) setConversationId(data.conversation_id);
+      setMessages([...newMessages, { role: 'assistant', content: data.reply, checked: data.checked || [], risk: data.risk_level }]);
+      if (data.risk_level === 'critical') { setRisk('critical'); setSupportOpen(true); }
+      else if (data.crisis_detected) setRisk((r) => (r === 'critical' ? r : 'concern'));
+      if (data.incident_id) setIncidentId(data.incident_id);
+      if (Array.isArray(data.auto_alerts) && data.auto_alerts.length) setAutoAlerts(data.auto_alerts);
+      if (data.conversation_id && data.conversation_id !== conversationId) { setConversationId(data.conversation_id); loadConversations(); }
     } catch {
       setMessages([...newMessages, { role: 'assistant', content: "I'm having trouble connecting right now. Please try again." }]);
     } finally {
@@ -253,57 +234,57 @@ function CrisisCompanion() {
     sendMessage(p.message, p.value, false);
   };
 
+  const resetState = () => {
+    setPreference(null); setRisk('none'); setIncidentId(null); setAutoAlerts([]);
+    setRating(null); setRatingSubmitted(false); setHistoryOpen(false); setSupportOpen(false);
+  };
   const startNewConversation = () => {
     playClick();
     setMessages([GREETING]);
     setConversationId(null);
-    setPreference(null);
-    setCrisisDetected(false);
-    setCrisisStatus(null);
-    setRating(null);
-    setRatingSubmitted(false);
-    setHistoryOpen(false);
+    resetState();
   };
 
   const loadConversations = () => {
     setHistoryError('');
-    fetch(`${API_URL}/crisis-companion/conversations`, { headers: authHeader() })
+    return fetch(`${API_URL}/crisis-companion/conversations`, { headers: authHeader() })
       .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
       .then(({ ok, data }) => {
-        if (ok && Array.isArray(data)) setConversations(data);
-        else setHistoryError(data?.error || 'Could not load your conversation history.');
+        if (ok && Array.isArray(data)) { setConversations(data); return data; }
+        setHistoryError(data?.error || 'Could not load your conversation history.');
+        return [];
       })
-      .catch(() => setHistoryError('Could not reach the server.'));
+      .catch(() => { setHistoryError('Could not reach the server.'); return []; });
   };
 
-  const openHistory = () => {
-    playClick();
-    loadConversations();
-    setHistoryOpen(true);
-  };
-
-  const openConversation = async (id) => {
-    playClick();
+  const openConversation = async (id, { quiet = false } = {}) => {
+    if (!quiet) playClick();
     setLoadingConversation(true);
     setHistoryError('');
     try {
       const res = await fetch(`${API_URL}/crisis-companion/conversations/${id}/messages`, { headers: authHeader() });
       const data = await res.json();
       if (!res.ok || !Array.isArray(data)) { setHistoryError(data?.error || 'Could not load this conversation.'); return; }
+      stickToBottom.current = true;
       setMessages([GREETING, ...data.map((m) => ({ role: m.role, content: m.content }))]);
       setConversationId(id);
-      setPreference(null);
-      setCrisisDetected(data.some((m) => m.crisis_detected));
-      setCrisisStatus(null);
-      setRating(null);
-      setRatingSubmitted(false);
-      setHistoryOpen(false);
+      resetState();
+      setRisk(data.some((m) => m.crisis_detected) ? 'concern' : 'none');
     } catch {
       setHistoryError('Could not reach the server.');
     } finally {
       setLoadingConversation(false);
     }
   };
+
+  // Continue where you left off: reopen the most recent conversation (last 7 days).
+  useEffect(() => {
+    loadConversations().then((list) => {
+      const latest = list?.[0];
+      if (latest && Date.now() - new Date(latest.last_message_at).getTime() < 7 * 86400000) openConversation(latest.conversation_id, { quiet: true });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const deleteConversation = (conversation) => {
     setConfirmDialog({
@@ -319,7 +300,7 @@ function CrisisCompanion() {
           headers: authHeader(),
         });
         if (res.ok) {
-          if (conversation.conversation_id === conversationId) startNewConversation();
+          if (conversation.conversation_id === conversationId) { setMessages([GREETING]); setConversationId(null); resetState(); }
           loadConversations();
         }
       },
@@ -340,298 +321,199 @@ function CrisisCompanion() {
     }
   };
 
-  const handleCrisisMatch = async () => {
-    setMatching(true);
-    try {
-      const res = await fetch(`${API_URL}/crisis-match`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.user_id }),
-      });
-      const data = await res.json();
-
-      if (data.matched) {
-        navigate(`/session/${data.booking.booking_id}`);
-      } else {
-        setCrisisStatus('queued');
-      }
-    } catch {
-      setCrisisStatus('error');
-    } finally {
-      setMatching(false);
-    }
-  };
-
   if (!user) return null;
+
+  const historyList = (
+    <>
+      {historyError && <p className="text-sm text-red-600 mb-2">{historyError}</p>}
+      {conversations === null ? <p className="text-sm text-brand-ink/45 px-1">Loading…</p> : conversations.length === 0 ? (
+        <p className="text-sm text-brand-ink/50 px-1">No past conversations yet.</p>
+      ) : (
+        <ul className="space-y-1">
+          {conversations.map((c) => (
+            <li key={c.conversation_id} className={`group flex items-center gap-1 rounded-xl ${c.conversation_id === conversationId ? 'bg-brand-primary/10' : 'hover:bg-brand-ink/5'}`}>
+              <button onClick={() => openConversation(c.conversation_id)} onMouseEnter={playHover} className="interactive flex-1 text-left min-w-0 px-3 py-2">
+                <p className="text-sm font-medium truncate flex items-center gap-1.5">
+                  {c.crisis_detected && <span title="Included a difficult moment" aria-label="Included a difficult moment">⚠️</span>}
+                  {c.title}
+                </p>
+                <p className="text-[11px] text-brand-ink/50 mt-0.5">{fmtDate(c.last_message_at)}</p>
+              </button>
+              <button onClick={() => deleteConversation(c)} className="interactive text-brand-ink/35 hover:text-red-600 p-2 shrink-0" aria-label={`Delete conversation ${c.title}`}>
+                <IconTrash size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
 
   return (
     <Layout>
-      <div className="max-w-xl mx-auto flex flex-col h-[80vh]">
-        <div className="flex items-start justify-between gap-3 mb-1">
-          <h1 className="font-display text-2xl font-semibold">AI Crisis Companion</h1>
-          <div className="flex gap-2 shrink-0 mt-0.5">
-            <button
-              onClick={startNewConversation}
-              onMouseEnter={playHover}
-              className="interactive text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 flex items-center gap-1"
-            >
-              <IconPlus size={14} /> New chat
-            </button>
-            <button
-              onClick={openHistory}
-              onMouseEnter={playHover}
-              className="interactive text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 flex items-center gap-1"
-            >
-              <IconHistory size={14} /> History
-            </button>
-          </div>
-        </div>
-        <p className="text-brand-ink/60 text-sm">
-          A private, judgment-free space to talk. Not a replacement for professional care.
-          {loadingConversation && <span className="text-brand-ink/40"> Loading conversation...</span>}
-        </p>
-        <p className="flex items-start gap-1.5 text-xs text-brand-ink/50 mt-1.5 mb-4">
-          <IconInfoCircle size={14} className="shrink-0 mt-px" />
-          <span>
-            AI-assisted, not a licensed psychologist. Your messages, and any of your OpenUp records it checks to answer you, are processed by an AI service. Conversations are saved to your account; only you can read them.
-            In an emergency, call 911. <a href="/privacy-settings" className="underline hover:text-brand-ink/70">Privacy Settings</a>
-          </span>
-        </p>
+      <div className="max-w-6xl mx-auto flex gap-4 h-[calc(100dvh-7.5rem)] min-h-[520px]">
+        {/* Past conversations (desktop) */}
+        <aside className="hidden lg:flex flex-col w-64 shrink-0 bg-brand-surface rounded-2xl shadow-sm p-3 min-h-0" aria-label="Your conversations">
+          <button onClick={startNewConversation} className="interactive w-full inline-flex items-center justify-center gap-1.5 text-sm font-semibold py-2.5 rounded-full bg-brand-primary text-white mb-3">
+            <IconPlus size={16} /> New chat
+          </button>
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-ink/45 px-1 mb-1.5">Your conversations</p>
+          <div className="flex-1 overflow-y-auto chat-scroll min-h-0">{historyList}</div>
+          <p className="text-[11px] text-brand-ink/40 px-1 mt-2">Only you can see these.</p>
+        </aside>
 
-        {crisisDetected && (
-          <div className="bg-purple-50 border border-purple-200 rounded-2xl p-5 mb-4">
-            <p className="text-sm text-purple-900 mb-4">
-              It sounds like you might be going through something serious. Connecting with a
-              licensed psychologist can help.
-            </p>
-            {crisisStatus === 'queued' ? (
-              <div className="text-sm text-purple-900">
-                <p>No one is free this exact moment, but you're first in line.</p>
-                {emergencyContacts.length > 0 ? (
-                  <div className="mt-3 space-y-1.5">
-                    <p className="font-medium">If you need help right now:</p>
-                    {emergencyContacts.map((c) => (
-                      <p key={c.contact_id}>
-                        {c.name}: <a href={`tel:${c.phone}`} className="underline font-medium">{c.phone}</a>
-                        {c.description && <span className="text-purple-900/70"> -- {c.description}</span>}
-                      </p>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="mt-2 text-purple-900/70">
-                    No verified crisis hotline is configured yet. Please contact your nearest hospital
-                    or barangay emergency services directly.
-                  </p>
-                )}
-              </div>
-            ) : (
-              <button
-                onClick={handleCrisisMatch}
-                disabled={matching}
-                className="w-full bg-brand-primary text-white py-2.5 rounded-full font-medium hover:bg-brand-primary-dark transition-colors disabled:opacity-60"
-              >
-                {matching ? 'Connecting...' : 'Connect with a Licensed Psychologist'}
+        {/* Chat */}
+        <section className="flex-1 min-w-0 flex flex-col bg-brand-surface rounded-2xl shadow-sm overflow-hidden" aria-label="AI Crisis Companion chat">
+          <header className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-brand-ink/10">
+            <div className="min-w-0">
+              <h1 className="font-display text-lg sm:text-xl font-semibold leading-tight">AI Crisis Companion</h1>
+              <p className="text-[11px] text-brand-ink/50 flex items-center gap-1"><IconInfoCircle size={12} /> An AI, not a licensed psychologist · not for emergencies · only you can read this</p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button onClick={() => setConnectOpen(true)} className="interactive inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-full bg-brand-primary text-white">
+                <IconStethoscope size={15} /> Connect to Psychologist
               </button>
-            )}
+              <button onClick={() => setSupportOpen((v) => !v)} aria-expanded={supportOpen} className="interactive inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-full border border-red-200 text-red-700 bg-red-50">
+                <IconLifebuoy size={15} /> Get help now
+              </button>
+              <button onClick={() => { loadConversations(); setHistoryOpen(true); }} className="interactive lg:hidden inline-flex items-center gap-1 text-xs font-medium px-3 py-2 rounded-full border border-brand-ink/20"><IconHistory size={14} /> History</button>
+              <button onClick={startNewConversation} className="interactive lg:hidden inline-flex items-center gap-1 text-xs font-medium px-3 py-2 rounded-full border border-brand-ink/20"><IconPlus size={14} /> New</button>
+            </div>
+          </header>
 
-            {alertError && <p className="text-xs text-red-600 mt-3">{alertError}</p>}
-
-            {contacts.length > 0 ? (
-              <div className="mt-4 pt-4 border-t border-purple-200">
-                <p className="text-xs text-purple-900/70 mb-2">
-                  Or let someone you trust know you're struggling right now:
+          {/* Urgent support: opens by itself when the companion detects immediate danger. */}
+          {(risk !== 'none' || supportOpen) && (
+            <div className={`border-b px-4 sm:px-5 py-3 ${risk === 'critical' ? 'bg-red-50 border-red-200' : 'bg-purple-50/70 border-purple-200'}`} role={risk === 'critical' ? 'alert' : undefined}>
+              <div className="flex items-start justify-between gap-3">
+                <p className={`text-sm ${risk === 'critical' ? 'text-red-900 font-medium' : 'text-purple-950'}`}>
+                  {risk === 'critical'
+                    ? 'Your safety matters most right now. Please call 911 or the NCMH Crisis Hotline 1553, or connect to a psychologist who is online.'
+                    : risk === 'concern' ? 'It sounds like you are going through something hard. You don\'t have to handle it alone — a psychologist or someone you trust can help.'
+                      : 'Support you can reach right now:'}
                 </p>
-                <div className="flex flex-wrap gap-2">
-                  {contacts.map((c) => (
-                    <button
-                      key={c.contact_id}
-                      onClick={() => handleAlertContact(c.contact_id)}
-                      disabled={alertedIds.includes(c.contact_id)}
-                      className="text-xs font-medium px-3 py-1.5 rounded-full border border-purple-300 text-purple-900 disabled:opacity-50"
-                    >
-                      {alertedIds.includes(c.contact_id) ? `Logged for ${c.name}` : `Alert ${c.name}`}
+                <button type="button" onClick={() => setSupportOpen((v) => !v)} className="text-xs font-medium underline shrink-0">{supportOpen ? 'Hide' : 'Show options'}</button>
+              </div>
+              {autoAlerts.length > 0 && (
+                <ul className="mt-2 space-y-0.5 text-xs">
+                  {autoAlerts.map((a) => (
+                    <li key={a.name} className={a.status === 'sent' ? 'text-emerald-800' : 'text-red-700'}>
+                      {a.status === 'sent' ? `As you set up, we emailed ${a.name} that you may need support.` : `We tried to notify ${a.name} but it was not sent${a.error ? `: ${a.error}` : '.'}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {supportOpen && (
+                <div className="mt-3 grid gap-3 md:grid-cols-[1fr_1fr] max-h-[42vh] overflow-y-auto">
+                  <div>
+                    <button onClick={() => setConnectOpen(true)} className="w-full inline-flex items-center justify-center gap-2 text-sm font-semibold py-2.5 rounded-full bg-brand-primary text-white mb-3"><IconStethoscope size={16} /> Connect to a psychologist online</button>
+                    <p className="text-xs text-brand-ink/55">The AI Companion can listen, but it can&apos;t keep you safe in an emergency. People can.</p>
+                  </div>
+                  <SupportOptions incidentId={incidentId} compact />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto chat-scroll px-3 sm:px-6 py-4 space-y-3 min-h-0" aria-live="polite">
+            {loadingConversation && <p className="text-xs text-brand-ink/45 text-center">Loading conversation…</p>}
+            {messages.map((m, i) => (
+              <div key={i} className={`flex items-end gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                {m.role === 'assistant' && (
+                  <span className="w-7 h-7 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center text-sm shrink-0" aria-hidden="true">💚</span>
+                )}
+                <div className={`max-w-[85%] sm:max-w-[72%] px-4 py-2.5 rounded-2xl text-[15px] leading-relaxed break-words space-y-1.5 ${
+                  m.role === 'user' ? 'bg-brand-primary text-white rounded-br-md' : `bg-brand-bg text-brand-ink/85 rounded-bl-md ${m.risk === 'critical' ? 'ring-2 ring-red-300' : ''}`
+                }`}>
+                  <span className="sr-only">{m.role === 'user' ? 'You said:' : 'Companion said:'}</span>
+                  {m.role === 'assistant' ? formatCompanionMessage(m.content) : m.content}
+                  {m.role === 'assistant' && m.checked?.length > 0 && (
+                    <p className="flex items-center gap-1 text-[11px] text-brand-ink/45 pt-1">
+                      <IconSearch size={12} className="shrink-0" />
+                      Checked {m.checked.map((k) => CHECKED_LABEL[k] || 'your records').join(', ')}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+            {sending && (
+              <div className="flex items-end gap-2 justify-start" role="status">
+                <span className="w-7 h-7 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center text-sm shrink-0">💚</span>
+                <div className="px-4 py-3 rounded-2xl rounded-bl-md bg-brand-bg text-sm text-brand-ink/55 flex items-center gap-2">
+                  <span className="flex gap-1" aria-hidden="true">
+                    <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.3s]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.15s]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce" />
+                  </span>
+                  {RECORDS_HINT.test(messages[messages.length - 1]?.content || '') ? 'Checking your records…' : 'Thinking…'}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Input area: always visible */}
+          <div className="border-t border-brand-ink/10 px-3 sm:px-5 pt-2.5 pb-3 bg-brand-surface">
+            {messages.length > 2 && (
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <p className="text-[11px] text-brand-ink/50">{ratingSubmitted ? 'Thanks for letting us know.' : 'How helpful has this conversation been?'}</p>
+                <div className="flex gap-0.5">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button key={star} type="button" disabled={ratingSubmitted} onClick={() => submitRating(star)} className="text-base leading-none disabled:cursor-default px-0.5" aria-label={`Rate ${star} out of 5`}>
+                      {rating != null && star <= rating ? '★' : '☆'}
                     </button>
                   ))}
                 </div>
-                <p className="text-[11px] text-purple-900/50 mt-2">
-                  This records that you asked to reach out to them — please still contact them
-                  yourself if you can, since automatic delivery isn't set up yet.
-                </p>
               </div>
-            ) : (
-              <p className="text-xs text-purple-900/60 mt-4 pt-4 border-t border-purple-200">
-                Add a trusted contact in your <a href="/profile" className="underline">Profile</a> to
-                be able to reach out to them from here.
-              </p>
             )}
-          </div>
-        )}
-
-        <div className="flex-1 overflow-y-auto chat-scroll space-y-3.5 mb-4 pr-2">
-          {messages.map((m, i) => (
-            <div key={i} className={`flex items-end gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-              {m.role === 'assistant' && (
-                <span className="w-7 h-7 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center text-sm shrink-0">
-                  💚
-                </span>
-              )}
-              <div className={`max-w-[75%] px-4 py-3 rounded-2xl text-sm leading-relaxed break-words space-y-1.5 ${
-                m.role === 'user'
-                  ? 'bg-brand-primary text-white rounded-br-md'
-                  : 'bg-brand-surface shadow-sm text-brand-ink/80 rounded-bl-md'
-              }`}>
-                {m.role === 'assistant' ? formatCompanionMessage(m.content) : m.content}
-                {m.role === 'assistant' && m.checked?.length > 0 && (
-                  <p className="flex items-center gap-1 text-[11px] text-brand-ink/45 pt-1">
-                    <IconSearch size={12} className="shrink-0" />
-                    Checked {m.checked.map((k) => CHECKED_LABEL[k] || 'your records').join(', ')}
-                  </p>
-                )}
-              </div>
-            </div>
-          ))}
-          {sending && (
-            <div className="flex items-end gap-2 justify-start" role="status" aria-live="polite">
-              <span className="w-7 h-7 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center text-sm shrink-0">💚</span>
-              <div className="px-4 py-3 rounded-2xl rounded-bl-md bg-brand-surface shadow-sm text-sm text-brand-ink/55 flex items-center gap-2">
-                <span className="flex gap-1" aria-hidden="true">
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.3s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.15s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce" />
-                </span>
-                {RECORDS_HINT.test(messages[messages.length - 1]?.content || '') ? 'Checking your records…' : 'Thinking…'}
-              </div>
-            </div>
-          )}
-          <div ref={bottomRef} />
-        </div>
-
-        {messages.length > 2 && (
-          <div className="flex items-center justify-between gap-2 mb-3 px-1">
-            <p className="text-xs text-brand-ink/50">
-              {ratingSubmitted ? 'Thanks for letting us know.' : 'How helpful has this conversation been?'}
-            </p>
-            <div className="flex gap-1">
-              {[1, 2, 3, 4, 5].map((star) => (
-                <button
-                  key={star}
-                  type="button"
-                  disabled={ratingSubmitted}
-                  onClick={() => submitRating(star)}
-                  className="text-lg leading-none disabled:cursor-default"
-                  aria-label={`Rate ${star} out of 5`}
-                >
-                  {rating != null && star <= rating ? '★' : '☆'}
+            <div className="flex items-center gap-1.5 mb-2 overflow-x-auto pb-1 chat-scroll">
+              {PREFERENCES.map((p) => (
+                <button key={p.value} type="button" onClick={() => handlePreference(p)} disabled={sending} title={`Send: "${p.message}"`}
+                  className={`interactive shrink-0 text-[11px] font-medium px-3 py-1.5 rounded-full border whitespace-nowrap disabled:opacity-50 ${preference === p.value ? 'bg-brand-primary text-white border-brand-primary' : 'border-brand-ink/15 text-brand-ink/60'}`}>
+                  {p.label}
                 </button>
               ))}
+              <button type="button" onClick={() => setChipsOpen((v) => !v)} aria-expanded={chipsOpen} className="shrink-0 text-[11px] font-medium px-3 py-1.5 rounded-full text-brand-primary">{chipsOpen ? 'Fewer' : 'Ask about my OpenUp…'}</button>
             </div>
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-1.5 mb-2.5">
-          {PREFERENCES.map((p) => (
-            <button
-              key={p.value}
-              type="button"
-              onClick={() => handlePreference(p)}
-              disabled={sending}
-              title={`Send: "${p.message}"`}
-              onMouseEnter={playHover}
-              className={`interactive text-[11px] font-medium px-3 py-1.5 rounded-full border disabled:opacity-50 disabled:cursor-not-allowed ${
-                preference === p.value
-                  ? 'bg-brand-primary text-white border-brand-primary'
-                  : 'border-brand-ink/15 text-brand-ink/60'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex gap-1.5 mb-2.5 overflow-x-auto pb-1 chat-scroll" aria-label="Suggested questions">
-          {QUICK_QUESTIONS.map((q) => (
-            <button
-              key={q.label}
-              type="button"
-              onClick={() => { playClick(); if (q.preference) setPreference(q.preference); sendMessage(q.message, q.preference || preference, false); }}
-              disabled={sending}
-              onMouseEnter={playHover}
-              className="interactive shrink-0 text-[11px] font-medium px-3 py-1.5 rounded-full bg-brand-primary/8 text-brand-primary border border-brand-primary/15 hover:bg-brand-primary/15 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
-            >
-              {q.label}
-            </button>
-          ))}
-        </div>
-
-        <form onSubmit={handleSend} className="flex gap-2">
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Type how you're feeling, or ask about your OpenUp..."
-            className="flex-1 border border-brand-ink/15 rounded-full px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-brand-primary"
-          />
-          <button
-            type="submit"
-            disabled={sending}
-            className="bg-brand-primary text-white px-5 py-2.5 rounded-full font-medium hover:bg-brand-primary-dark disabled:opacity-60"
-          >
-            Send
-          </button>
-        </form>
-      </div>
-
-      {historyOpen && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-4 py-8" onClick={() => setHistoryOpen(false)}>
-          <div
-            className="bg-brand-surface rounded-2xl shadow-sm p-6 max-w-md w-full max-h-[80vh] overflow-y-auto chat-scroll"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-1">
-              <p className="font-display text-lg font-semibold">Conversation history</p>
-              <button onClick={() => setHistoryOpen(false)} className="text-brand-ink/40 hover:text-brand-ink/70"><IconX size={18} /></button>
-            </div>
-            <p className="text-xs text-brand-ink/50 mb-4">Only you can see your own conversations.</p>
-
-            {historyError && <p className="text-sm text-red-600 mb-3">{historyError}</p>}
-
-            {conversations.length === 0 ? (
-              <p className="text-sm text-brand-ink/50">No past conversations yet.</p>
-            ) : (
-              <div className="space-y-2">
-                {conversations.map((c) => (
-                  <div
-                    key={c.conversation_id}
-                    className={`flex items-center gap-2 border rounded-xl p-3 ${
-                      c.conversation_id === conversationId ? 'border-brand-primary' : 'border-brand-ink/10'
-                    }`}
-                  >
-                    <button
-                      onClick={() => openConversation(c.conversation_id)}
-                      onMouseEnter={playHover}
-                      className="interactive flex-1 text-left min-w-0"
-                    >
-                      <p className="text-sm font-medium truncate flex items-center gap-1.5">
-                        {c.crisis_detected && <span title="Flagged for crisis language">⚠️</span>}
-                        {c.title}
-                      </p>
-                      <p className="text-xs text-brand-ink/50 mt-0.5">{fmtDate(c.last_message_at)}</p>
-                    </button>
-                    <button
-                      onClick={() => deleteConversation(c)}
-                      onMouseEnter={playHover}
-                      className="interactive text-brand-ink/40 hover:text-red-600 p-1.5 shrink-0"
-                      aria-label="Delete conversation"
-                    >
-                      <IconTrash size={16} />
-                    </button>
-                  </div>
+            {chipsOpen && (
+              <div className="flex flex-wrap gap-1.5 mb-2" aria-label="Suggested questions">
+                {QUICK_QUESTIONS.map((q) => (
+                  <button key={q.label} type="button" disabled={sending}
+                    onClick={() => { playClick(); if (q.preference) setPreference(q.preference); sendMessage(q.message, q.preference || preference, false); }}
+                    className="interactive text-[11px] font-medium px-3 py-1.5 rounded-full bg-brand-primary/8 text-brand-primary border border-brand-primary/15 hover:bg-brand-primary/15 disabled:opacity-50">
+                    {q.label}
+                  </button>
                 ))}
               </div>
             )}
+            <form onSubmit={handleSend} className="flex gap-2">
+              <textarea
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) handleSend(e); }}
+                rows={1}
+                aria-label="Message the companion"
+                placeholder="Type how you're feeling, or ask about your OpenUp…"
+                className="flex-1 resize-none max-h-32 border border-brand-ink/15 rounded-2xl px-4 py-2.5 text-[15px] bg-brand-surface focus:outline-none focus:ring-2 focus:ring-brand-primary"
+              />
+              <button type="submit" disabled={sending || !input.trim()} className="self-end bg-brand-primary text-white px-5 py-2.5 rounded-full font-medium hover:bg-brand-primary-dark disabled:opacity-50">Send</button>
+            </form>
+            <p className="text-[10px] text-brand-ink/40 mt-1.5">The AI Companion can make mistakes and doesn&apos;t replace counseling or emergency services. In an emergency, call 911. <Link to="/privacy-settings" className="underline">Privacy</Link></p>
+          </div>
+        </section>
+      </div>
+
+      {historyOpen && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:px-4 sm:py-8" onClick={() => setHistoryOpen(false)}>
+          <div className="bg-brand-surface rounded-t-3xl sm:rounded-2xl shadow-sm p-5 w-full sm:max-w-md max-h-[80vh] overflow-y-auto chat-scroll" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-display text-lg font-semibold">Your conversations</p>
+              <button onClick={() => setHistoryOpen(false)} className="text-brand-ink/40 hover:text-brand-ink/70" aria-label="Close"><IconX size={18} /></button>
+            </div>
+            {historyList}
           </div>
         </div>
       )}
 
+      {connectOpen && <ConnectPsychologistModal urgent={risk === 'critical'} incidentId={incidentId} onClose={() => setConnectOpen(false)} />}
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
     </Layout>
   );

@@ -6,6 +6,7 @@ import {
 } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
+import FinanceDashboard from '../components/finance/FinanceDashboard';
 import ExportReportButton from '../components/ExportReportButton';
 import { API_URL, authHeader } from '../config';
 import { computeRange, formatRangeLabel, phToday } from '../utils/reportRange';
@@ -415,6 +416,11 @@ function AdminReports() {
         <div className="flex flex-wrap gap-3 mt-4 text-[11px] text-brand-ink/55">
           {Object.entries(RISK_STYLE).map(([k, s]) => <span key={k} className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-sm ${s.bg}`} /> {s.label}</span>)}
         </div>
+      </section>
+      <section className="mt-10" aria-labelledby="sub-analytics-title">
+        <h2 id="sub-analytics-title" className="font-display text-xl font-semibold">Subscription Analytics</h2>
+        <p className="text-sm text-brand-ink/60 mb-4">Subscription and session earnings with their own date and account filters. Download the same figures as PDF or Excel.</p>
+        <FinanceDashboard mode="reports" />
       </section>
     </AdminLayout>
   );

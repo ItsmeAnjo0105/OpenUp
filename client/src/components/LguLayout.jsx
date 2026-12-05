@@ -1,38 +1,18 @@
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { API_URL, authHeader, getStoredUser } from '../config';
+import { useState } from 'react';
 import LguSidebar from './LguSidebar';
 import { useAppShell } from '../utils/useAppShell';
+import { useSessionGuard } from '../utils/sessionGuard';
+import SessionLoading from './SessionLoading';
 
 // Mirrors PsychologistLayout: owns the auth/role guard once here instead of
 // every LGU page repeating the same "am I actually logged in as this
 // barangay" check.
 function LguLayout({ children }) {
   useAppShell(); // only <main> scrolls, never the page behind it
-  const [checking, setChecking] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const navigate = useNavigate();
-  const user = getStoredUser();
+  const { user, ready } = useSessionGuard('lgu');
 
-  useEffect(() => {
-    if (!user || user.role !== 'lgu') {
-      navigate('/', { state: { authMode: 'login' } });
-      return;
-    }
-
-    fetch(`${API_URL}/auth/me`, { headers: authHeader() })
-      .then((res) => {
-        if (!res.ok) throw new Error('invalid session');
-        setChecking(false);
-      })
-      .catch(() => {
-        localStorage.removeItem('openup_token');
-        localStorage.removeItem('openup_user');
-        navigate('/', { state: { authMode: 'login' } });
-      });
-  }, []);
-
-  if (checking) return null;
+  if (!ready) return <SessionLoading />;
 
   return (
     <div className="flex h-dvh overflow-hidden bg-brand-bg print:h-auto print:overflow-visible print:block">

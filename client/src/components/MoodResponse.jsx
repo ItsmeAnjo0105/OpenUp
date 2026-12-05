@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { IconWind } from '@tabler/icons-react';
+import { IconWind, IconCheck } from '@tabler/icons-react';
 import { API_URL } from '../config';
 import { MOOD_RESPONSES, MOOD_FACTORS, toneClasses } from '../utils/moodResponses';
 import { confirmAction } from '../utils/confirm';
@@ -24,7 +24,7 @@ function BreathingGuide() {
     return (
       <button
         onClick={() => { setStepIndex(0); setOpen(true); }}
-        className="interactive inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white"
+        className="interactive inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white text-brand-ink/80 transition-colors hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary"
       >
         <IconWind size={14} /> Try a 1-minute breathing exercise
       </button>
@@ -35,7 +35,7 @@ function BreathingGuide() {
     <div className="flex flex-col items-center gap-3 py-4">
       <div className="w-16 h-16 rounded-full bg-sky-300/60 breathing-circle" />
       <p className="text-sm font-medium text-brand-ink/70">{BREATH_STEPS[stepIndex]}</p>
-      <button onClick={() => setOpen(false)} className="text-xs text-brand-ink/40 underline">
+      <button onClick={() => setOpen(false)} className="text-xs text-brand-ink/40 underline hover:text-brand-primary">
         Close
       </button>
     </div>
@@ -100,31 +100,41 @@ function MoodResponse({ entry, userId, onTagsSaved }) {
         {response.tone === 'crisis' && (
           <Link
             to="/crisis-companion"
-            className="interactive text-xs font-medium px-3.5 py-2 rounded-full text-white bg-rose-600"
+            className="interactive text-xs font-medium px-3.5 py-2 rounded-full text-white bg-rose-600 transition-colors hover:bg-rose-700"
           >
             Talk to AI Crisis Companion
           </Link>
         )}
-        {(response.tone === 'crisis' || response.tone === 'support') && (
+        {/* Everyday difficult feelings get self-care first; counseling stays
+            one tap away in the sidebar and is offered for the heaviest choice. */}
+        {response.tone === 'support' && (
           <>
             <Link
-              to="/messages"
-              className="interactive text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white"
+              to="/crisis-companion"
+              className="interactive text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white text-brand-ink/80 transition-colors hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary"
             >
-              Message your psychologist
+              Talk it through with the AI Companion
             </Link>
             <Link
-              to="/booking"
-              className="interactive text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white"
+              to="/voice-journal"
+              className="interactive text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white text-brand-ink/80 transition-colors hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary"
             >
-              Book a session
+              Get self-care ideas in Voice Journal
             </Link>
           </>
+        )}
+        {response.tone === 'crisis' && (
+          <Link
+            to="/booking"
+            className="interactive text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white text-brand-ink/80 transition-colors hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary"
+          >
+            Talk to a psychologist, if you'd like
+          </Link>
         )}
         {(response.tone === 'steady' || response.tone === 'uplift') && (
           <Link
             to="/voice-journal"
-            className="interactive text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white"
+            className="interactive text-xs font-medium px-3.5 py-2 rounded-full border border-brand-ink/15 bg-white text-brand-ink/80 transition-colors hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary"
           >
             Note it in Voice Journal
           </Link>
@@ -138,12 +148,14 @@ function MoodResponse({ entry, userId, onTagsSaved }) {
             <button
               key={tag}
               onClick={() => toggleTag(tag)}
-              className={`text-xs px-3 py-1.5 rounded-full border ${
+              aria-pressed={selectedTags.includes(tag)}
+              className={`inline-flex items-center gap-1 text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ${
                 selectedTags.includes(tag)
-                  ? 'bg-brand-primary text-white border-brand-primary'
-                  : 'bg-white border-brand-ink/15 text-brand-ink/70'
+                  ? 'bg-brand-primary text-white border-brand-primary hover:bg-brand-primary-dark hover:border-brand-primary-dark'
+                  : 'bg-white border-brand-ink/15 text-brand-ink/70 hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary'
               }`}
             >
+              {selectedTags.includes(tag) && <IconCheck size={13} />}
               {tag}
             </button>
           ))}
@@ -161,7 +173,7 @@ function MoodResponse({ entry, userId, onTagsSaved }) {
               onConfirm: saveTags,
             })}
             disabled={saving}
-            className="mt-3 text-xs font-medium px-3.5 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
+            className="mt-3 text-xs font-medium px-3.5 py-1.5 rounded-full bg-brand-primary text-white transition-colors hover:bg-brand-primary-dark disabled:opacity-60"
           >
             {saving ? 'Saving...' : saved ? 'Saved' : 'Save'}
           </button>

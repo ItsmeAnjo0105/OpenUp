@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { IconClipboardCheck, IconSearch, IconEye, IconFileText, IconCircleCheck, IconX } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
@@ -46,7 +47,9 @@ function AdminVerification() {
   const [applications, setApplications] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
-  const [filter, setFilter] = useState('pending');
+  // ?status=pending|info_requested|approved|denied|not_submitted|all (dashboard links)
+  const [params] = useSearchParams();
+  const [filter, setFilter] = useState(() => (VERIFICATION_FILTERS.some((f) => f.key === params.get('status')) ? params.get('status') : 'pending'));
   const [search, setSearch] = useState('');
   const [detailId, setDetailId] = useState(null);
   const [decision, setDecision] = useState(null); // { mode, applicant }

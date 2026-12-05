@@ -89,11 +89,16 @@ function NotificationBell() {
               <p className="text-sm text-brand-ink/50 px-4 py-8 text-center">You're all caught up.</p>
             ) : (
               <ul>
-                {items.map((n) => {
+                {items.map((n, i) => {
                   const c = categoryOf(n);
                   const Icon = c.icon;
+                  // "Today" / "Earlier" headings, by the viewer's local date.
+                  const group = new Date(n.created_at).toDateString() === new Date().toDateString() ? 'Today' : 'Earlier';
+                  const prevGroup = i > 0 ? (new Date(items[i - 1].created_at).toDateString() === new Date().toDateString() ? 'Today' : 'Earlier') : null;
                   return (
-                    <li key={n.notification_id} className={`group flex gap-3 px-4 py-3 border-b border-brand-ink/5 last:border-0 hover:bg-brand-bg/70 transition-colors ${n.read ? '' : 'bg-brand-primary/[0.04]'}`}>
+                    <li key={n.notification_id} className="contents">
+                    {group !== prevGroup && <p className="px-4 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-brand-ink/45 bg-brand-surface">{group}</p>}
+                    <div className={`group flex gap-3 px-4 py-3 border-b border-brand-ink/5 last:border-0 hover:bg-brand-bg/70 transition-colors ${n.read ? '' : 'bg-brand-primary/[0.04]'}`}>
                       <span className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${c.tile}`}><Icon size={16} /></span>
                       <button type="button" onClick={() => openItem(n)} className="flex-1 min-w-0 text-left">
                         <p className={`text-sm leading-snug ${n.read ? 'text-brand-ink/70' : 'font-semibold text-brand-ink'}`}>{n.title}</p>
@@ -105,6 +110,7 @@ function NotificationBell() {
                           <IconCheck size={14} />
                         </button>
                       ) : <span className="w-6" />}
+                    </div>
                     </li>
                   );
                 })}

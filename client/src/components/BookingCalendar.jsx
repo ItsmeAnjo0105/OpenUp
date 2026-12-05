@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { API_URL } from '../config';
-import { formatHour12 } from '../utils/time';
+import { formatSlotRange } from '../utils/time';
 
 const DAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 const MONTH_LABELS = [
@@ -26,8 +26,6 @@ function BookingCalendar({ psychologistId, onSelect }) {
   const [selectedSlot, setSelectedSlot] = useState(null);
 
   useEffect(() => {
-    setLoading(true);
-    setError('');
     const monthStr = `${viewYear}-${pad(viewMonth + 1)}`;
     fetch(`${API_URL}/psychologists/${psychologistId}/availability?month=${monthStr}`)
       .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
@@ -47,6 +45,8 @@ function BookingCalendar({ psychologistId, onSelect }) {
     let y = viewYear;
     if (m < 0) { m = 11; y -= 1; }
     if (m > 11) { m = 0; y += 1; }
+    setLoading(true); // the effect below refetches for the new month
+    setError('');
     setViewMonth(m);
     setViewYear(y);
     setSelectedDate(null);
@@ -137,15 +137,16 @@ function BookingCalendar({ psychologistId, onSelect }) {
 
       {selectedDate && (
         <div className="mt-4 pt-4 border-t border-brand-ink/10">
-          <p className="text-xs font-medium text-brand-ink/60 mb-2">
+          <p className="text-xs font-medium text-brand-ink/60">
             Times on {new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric' })}
           </p>
-          <div className="flex flex-wrap gap-2">
+          <p className="text-[11px] text-brand-ink/45 mt-1 mb-2.5">Each session is 1 hour. Pick a time that is open.</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {(availability[selectedDate]?.all_slots || []).map((slot) => {
               const isFree = availability[selectedDate]?.slots?.includes(slot);
               const isSelected = selectedSlot === slot;
 
-              let slotClasses = 'text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ';
+              let slotClasses = 'text-xs font-medium px-2 py-2 rounded-xl border transition-colors tabular-nums flex flex-col items-center leading-tight ';
               if (!isFree) slotClasses += 'bg-red-50 text-red-300 border-red-100 cursor-not-allowed';
               else if (isSelected) slotClasses += 'bg-brand-primary text-white border-brand-primary';
               else slotClasses += 'bg-green-100 text-green-800 border-green-200 hover:bg-green-200 cursor-pointer';
@@ -157,8 +158,11 @@ function BookingCalendar({ psychologistId, onSelect }) {
                   disabled={!isFree}
                   onClick={() => pickSlot(slot)}
                   className={slotClasses}
+                  aria-pressed={isSelected}
+                  aria-label={`${formatSlotRange(slot)}${isFree ? '' : ', taken'}`}
                 >
-                  {formatHour12(slot)}
+                  <span>{formatSlotRange(slot)}</span>
+                  <span className={`text-[10px] font-normal ${isSelected ? 'text-white/75' : isFree ? 'text-green-700/70' : 'text-red-300'}`}>{isFree ? (isSelected ? 'Selected' : 'Open') : 'Taken'}</span>
                 </button>
               );
             })}

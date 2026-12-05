@@ -3,13 +3,16 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   IconArrowLeft, IconSearch, IconCalendarEvent, IconChevronRight, IconUsersGroup, IconMoodSad, IconMoodEmpty,
   IconCloudRain, IconHeartHandshake, IconUsers, IconMessageCircle2, IconCircleCheck, IconInfoCircle, IconX,
+  IconHeadphones, IconMapPin,
 } from '@tabler/icons-react';
 import Layout from '../components/Layout';
 import PsychologistCard from '../components/PsychologistCard';
+import PsychologistProfileModal from '../components/PsychologistProfileModal';
 import BookingCalendar from '../components/BookingCalendar';
 import InquiryWidget from '../components/InquiryWidget';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
+import { formatSlotRange } from '../utils/time';
 
 const CATEGORIES = [
   { label: 'All', icon: IconUsersGroup },
@@ -22,6 +25,50 @@ const CATEGORIES = [
 
 const MODE_LABEL = { online: 'Online', face_to_face: 'Face-to-Face' };
 
+// schedule is always "YYYY-MM-DDTHH:MM:00+08:00" from BookingCalendar.
+const whenLabel = (schedule, dateStyle = 'medium') => `${new Date(schedule).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', dateStyle })}, ${formatSlotRange(schedule.slice(11, 16))}`;
+const STATE_ORDER = { available: 0, busy: 1, unavailable: 2 };
+
+const MODE_INFO = {
+  online: { icon: IconHeadphones, title: 'Online session', hint: "Audio call in OpenUp. You'll join from My Appointments." },
+  face_to_face: { icon: IconMapPin, title: 'Face-to-face session', hint: 'Meet the psychologist in person at the agreed place.' },
+};
+
+function ModeInfo({ mode }) {
+  const info = MODE_INFO[mode];
+  const Icon = info.icon;
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-brand-ink/10 bg-brand-bg/60 px-4 py-3">
+      <span className="w-9 h-9 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center shrink-0"><Icon size={18} /></span>
+      <div className="min-w-0">
+        <p className="text-sm font-medium">{info.title}</p>
+        <p className="text-xs text-brand-ink/55">{info.hint}</p>
+      </div>
+      <span className="ml-auto text-[11px] text-brand-ink/45 shrink-0">Only option</span>
+    </div>
+  );
+}
+
+function ModeOption({ mode, checked, onSelect }) {
+  const info = MODE_INFO[mode];
+  const Icon = info.icon;
+  return (
+    <button
+      type="button" role="radio" aria-checked={checked} onClick={onSelect}
+      className={`flex items-center gap-3 text-left rounded-xl border px-4 py-3 transition-colors ${checked ? 'border-brand-primary bg-brand-primary/5 ring-1 ring-brand-primary' : 'border-brand-ink/15 hover:bg-brand-ink/[0.03]'}`}
+    >
+      <span className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${checked ? 'border-brand-primary' : 'border-brand-ink/30'}`}>
+        {checked && <span className="w-2 h-2 rounded-full bg-brand-primary" />}
+      </span>
+      <Icon size={18} className={checked ? 'text-brand-primary shrink-0' : 'text-brand-ink/45 shrink-0'} />
+      <span className="min-w-0">
+        <span className="block text-sm font-medium">{info.title}</span>
+        <span className="block text-xs text-brand-ink/55">{info.hint}</span>
+      </span>
+    </button>
+  );
+}
+
 const REQUEST_SUCCESS_MESSAGE =
   'Your appointment request has been submitted successfully! Please wait while the psychologist reviews your request. You will receive a notification once a decision has been made.';
 
@@ -30,7 +77,9 @@ function BookCounseling() {
   const [psychologists, setPsychologists] = useState([]);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('All');
+  const [availableOnly, setAvailableOnly] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [viewing, setViewing] = useState(null);
   const [schedule, setSchedule] = useState('');
   const [mode, setMode] = useState('online');
   const [reason, setReason] = useState('');
@@ -40,18 +89,27 @@ function BookCounseling() {
   const [submitted, setSubmitted] = useState(null); // { name, when }
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
 
+  // Today's open slots and the Available/Unavailable tag change as people book,
+  // cancel or edit hours, so refresh every 30 s and whenever the tab is focused.
   useEffect(() => {
-    fetch(`${API_URL}/psychologists`)
+    const load = () => fetch(`${API_URL}/psychologists`)
       .then((res) => res.json())
-      .then((data) => setPsychologists(Array.isArray(data) ? data : []))
+      .then((data) => { if (Array.isArray(data)) setPsychologists(data); })
       .catch(() => {});
+    load();
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 30000);
+    const onFocus = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', onFocus);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onFocus); };
   }, []);
 
+  const availableCount = psychologists.filter((p) => p.availability_status?.state === 'available').length;
   const filteredPsychologists = psychologists.filter((p) => {
     if (category !== 'All' && !(p.specialties || []).includes(category)) return false;
     if (search && !(p.User?.name || '').toLowerCase().includes(search.toLowerCase())) return false;
+    if (availableOnly && p.availability_status?.state !== 'available') return false;
     return true;
-  });
+  }).sort((a, b) => (STATE_ORDER[a.availability_status?.state] ?? 3) - (STATE_ORDER[b.availability_status?.state] ?? 3));
 
   const modesFor = (p) => {
     const offered = (p?.consultation_types || []).filter((m) => MODE_LABEL[m]);
@@ -86,7 +144,7 @@ function BookCounseling() {
       if (!res.ok) throw new Error(data.error || 'Could not submit your request. Please try again.');
       setSubmitted({
         name: selected.User?.name || 'the psychologist',
-        when: new Date(schedule).toLocaleString('en-PH', { dateStyle: 'full', timeStyle: 'short' }),
+        when: whenLabel(schedule, 'full'),
       });
       setSelected(null);
     } catch (err) {
@@ -104,7 +162,7 @@ function BookCounseling() {
       message: 'Your request will be sent to the psychologist for review. No payment is taken now.',
       details: [
         { label: 'Psychologist', value: selected.User?.name },
-        { label: 'Date & time', value: new Date(schedule).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' }) },
+        { label: 'Date & time', value: whenLabel(schedule) },
         { label: 'Consultation', value: MODE_LABEL[mode] },
         { label: 'Consultation fee', value: `₱${Number(selected.session_price).toLocaleString()}` },
       ],
@@ -167,6 +225,15 @@ function BookCounseling() {
               </button>
             );
           })}
+          <button
+            type="button" onClick={() => setAvailableOnly((v) => !v)} aria-pressed={availableOnly}
+            className={`flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-full border transition-colors sm:ml-auto ${
+              availableOnly ? 'bg-emerald-600 text-white border-emerald-600' : 'border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100'
+            }`}
+          >
+            <span className={`w-2 h-2 rounded-full ${availableOnly ? 'bg-white' : 'bg-emerald-500'}`} /> Available today
+            <span className={availableOnly ? 'text-white/75' : 'text-emerald-700/70'}>{availableCount}</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
@@ -197,11 +264,11 @@ function BookCounseling() {
         {psychologists.length === 0 ? (
           <p className="text-brand-ink/50 text-sm">No verified psychologists available yet.</p>
         ) : filteredPsychologists.length === 0 ? (
-          <p className="text-brand-ink/50 text-sm">No psychologists match this search or category.</p>
+          <p className="text-brand-ink/50 text-sm">{availableOnly ? 'No psychologist has an open time left today. Turn off "Available today" to see their next openings.' : 'No psychologists match this search or category.'}</p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredPsychologists.map((p) => (
-              <PsychologistCard key={p.psychologist_id} psychologist={p} onBook={openBookingModal} onMessage={setActiveInquiry} />
+              <PsychologistCard key={p.psychologist_id} psychologist={p} onBook={openBookingModal} onMessage={setActiveInquiry} onView={setViewing} />
             ))}
           </div>
         )}
@@ -229,17 +296,17 @@ function BookCounseling() {
                 </div>
 
                 <div>
-                  <label className="text-sm font-medium block mb-2">Consultation type</label>
-                  <div className="flex gap-2">
-                    {modesFor(selected).map((m) => (
-                      <button
-                        type="button" key={m} onClick={() => setMode(m)}
-                        className={`flex-1 text-sm font-medium py-2.5 rounded-full border transition-colors ${mode === m ? 'bg-brand-primary text-white border-brand-primary' : 'border-brand-ink/15 text-brand-ink/70 hover:bg-brand-ink/5'}`}
-                      >
-                        {MODE_LABEL[m]}
-                      </button>
-                    ))}
-                  </div>
+                  <p id="consult-type-label" className="text-sm font-medium mb-2">Consultation type</p>
+                  {modesFor(selected).length === 1 ? (
+                    // Only one option: show it as information, not as a button.
+                    <ModeInfo mode={modesFor(selected)[0]} />
+                  ) : (
+                    <div role="radiogroup" aria-labelledby="consult-type-label" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {modesFor(selected).map((m) => (
+                        <ModeOption key={m} mode={m} checked={mode === m} onSelect={() => setMode(m)} />
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -306,6 +373,15 @@ function BookCounseling() {
             </div>
           </div>
         </div>
+      )}
+
+      {viewing && (
+        <PsychologistProfileModal
+          psychologist={psychologists.find((x) => x.psychologist_id === viewing.psychologist_id) || viewing}
+          onClose={() => setViewing(null)}
+          onBook={(p) => { setViewing(null); openBookingModal(p); }}
+          onMessage={(p) => { setViewing(null); setActiveInquiry(p); }}
+        />
       )}
 
       {activeInquiry && (

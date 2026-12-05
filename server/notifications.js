@@ -18,12 +18,12 @@ const TOPIC_LABEL = {
   subscription: 'Subscription and billing', residents: 'New resident registrations', reports: 'Report reminders',
   requests: 'Requests needing review', system: 'System health', safety: 'Safety alerts and risk cases',
   security: 'Security alerts', privacy: 'Privacy notices', account: 'Account notices', referrals: 'Barangay referrals',
-  verification: 'Verification and credentials', general: 'Other updates',
+  verification: 'Verification and credentials', resources: 'Article reviews', general: 'Other updates',
 };
 // What each role can see in Preferences (mandatory ones are shown locked).
 const ROLE_TOPICS = {
   resident: ['appointments', 'payments', 'messages', 'credits', 'reminders', 'announcements', 'privacy', 'account', 'security'],
-  psychologist: ['appointments', 'payments', 'messages', 'reminders', 'announcements', 'referrals', 'verification', 'privacy', 'account', 'security'],
+  psychologist: ['appointments', 'payments', 'messages', 'reminders', 'announcements', 'referrals', 'verification', 'resources', 'privacy', 'account', 'security'],
   lgu: ['safety', 'residents', 'credits', 'subscription', 'reports', 'announcements', 'privacy', 'account', 'security'],
   admin: ['requests', 'verification', 'subscription', 'payments', 'system', 'security', 'announcements', 'privacy'],
 };

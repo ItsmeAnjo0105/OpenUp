@@ -4,22 +4,25 @@ import { useUnreadCount } from '../utils/notificationStream';
 import { playHover, playClick } from '../utils/sound';
 import { confirmLogout } from '../utils/confirm';
 
+// Grouped navigation. "Audit Logs" opens the audit tab of the Privacy page and
+// subscription/funding requests live on Subscriptions (no duplicate pages).
 const items = [
-  { label: 'Dashboard', path: '/admin/dashboard', icon: '🏠', color: 'bg-emerald-400/20' },
-  { label: 'LGU Accounts', path: '/admin/lgu-accounts', icon: '🏛️', color: 'bg-sky-400/20' },
-  { label: 'Subscriptions', path: '/admin/subscriptions', icon: '💳', color: 'bg-cyan-400/20' },
-  { label: 'Residents', path: '/admin/residents', icon: '👥', color: 'bg-indigo-400/20' },
-  { label: 'Psychologists', path: '/admin/psychologists', icon: '🧑‍⚕️', color: 'bg-violet-400/20' },
-  { label: 'Verification', path: '/admin/verification', icon: '✅', color: 'bg-green-400/20' },
-  { label: 'Appointments', path: '/admin/appointments', icon: '📅', color: 'bg-teal-400/20' },
-  { label: 'Community', path: '/admin/community', icon: '💬', color: 'bg-fuchsia-400/20' },
-  { label: 'Resources', path: '/admin/resources', icon: '📚', color: 'bg-lime-400/20' },
-  { label: 'AI Management', path: '/admin/ai-management', icon: '🤖', color: 'bg-rose-400/20' },
-  { label: 'Reports', path: '/admin/reports', icon: '📊', color: 'bg-amber-400/20' },
-  { label: 'Announcements', path: '/admin/announcements', icon: '📢', color: 'bg-orange-400/20' },
-  { label: 'Privacy', path: '/admin/privacy', icon: '🔒', color: 'bg-slate-400/20' },
-  { label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-yellow-400/20' },
-  { label: 'Settings', path: '/admin/settings', icon: '⚙️', color: 'bg-brand-ink/10' },
+  { group: 'Main', label: 'Dashboard', path: '/admin/dashboard', icon: '🏠', color: 'bg-emerald-400/20' },
+  { group: 'Main', label: 'LGU Accounts', path: '/admin/lgu-accounts', icon: '🏛️', color: 'bg-sky-400/20' },
+  { group: 'Main', label: 'Residents', path: '/admin/residents', icon: '👥', color: 'bg-indigo-400/20' },
+  { group: 'Main', label: 'Psychologists', path: '/admin/psychologists', icon: '🧑‍⚕️', color: 'bg-violet-400/20' },
+  { group: 'Main', label: 'Verification', path: '/admin/verification', icon: '✅', color: 'bg-green-400/20' },
+  { group: 'Main', label: 'Appointments', path: '/admin/appointments', icon: '📅', color: 'bg-teal-400/20' },
+  { group: 'Main', label: 'Testimonials', path: '/admin/community', icon: '💬', color: 'bg-fuchsia-400/20' },
+  { group: 'Main', label: 'Resources', path: '/admin/resources', icon: '📚', color: 'bg-lime-400/20' },
+  { group: 'Platform management', label: 'Subscriptions & Funding', path: '/admin/subscriptions', icon: '💳', color: 'bg-cyan-400/20' },
+  { group: 'Platform management', label: 'AI Management', path: '/admin/ai-management', icon: '🤖', color: 'bg-rose-400/20' },
+  { group: 'Platform management', label: 'Reports', path: '/admin/reports', icon: '📊', color: 'bg-amber-400/20' },
+  { group: 'Platform management', label: 'Announcements', path: '/admin/announcements', icon: '📢', color: 'bg-orange-400/20' },
+  { group: 'Platform management', label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-yellow-400/20' },
+  { group: 'Security & settings', label: 'Privacy Management', path: '/admin/privacy', icon: '🔒', color: 'bg-slate-400/20' },
+  { group: 'Security & settings', label: 'Audit Logs', path: '/admin/privacy', query: 'tab=audit', icon: '🛡️', color: 'bg-red-400/20' },
+  { group: 'Security & settings', label: 'System Settings', path: '/admin/settings', icon: '⚙️', color: 'bg-brand-ink/10' },
 ];
 
 function AdminSidebar({ user, sidebarOpen, setSidebarOpen }) {
@@ -88,17 +91,16 @@ function AdminSidebar({ user, sidebarOpen, setSidebarOpen }) {
         </button>
       </div>
 
-      {!collapsed && (
-        <p className="relative px-5 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-2 mt-1">Main</p>
-      )}
-
       <nav className="relative flex-1 px-3 space-y-0.5 min-h-0 overflow-y-auto sidebar-scroll">
-        {items.map((item) => {
-          const isActive = location.pathname === item.path;
+        {items.map((item, i) => {
+          const onAudit = new URLSearchParams(location.search).get('tab') === 'audit';
+          const isActive = location.pathname === item.path && (item.query ? onAudit : !(item.path === '/admin/privacy' && onAudit));
+          const header = !collapsed && item.group !== items[i - 1]?.group;
           return (
+            <div key={item.label}>
+            {header && <p className={`px-2 text-[10px] font-semibold uppercase tracking-wider text-white/30 mb-1.5 ${i === 0 ? 'mt-1' : 'mt-4'}`}>{item.group}</p>}
             <Link
-              key={item.path}
-              to={item.path}
+              to={item.query ? `${item.path}?${item.query}` : item.path}
               title={collapsed ? item.label : undefined}
               onMouseEnter={playHover}
               onClick={playClick}
@@ -124,6 +126,7 @@ function AdminSidebar({ user, sidebarOpen, setSidebarOpen }) {
                 )
               )}
             </Link>
+            </div>
           );
         })}
       </nav>

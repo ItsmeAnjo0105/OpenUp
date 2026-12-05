@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   IconUsers, IconCircleCheck, IconPlayerPause, IconBan,
   IconEye, IconPencil, IconTrash, IconDownload, IconX,
@@ -39,7 +40,9 @@ function AdminUserList({ title, subtitle, icon, fixedRole }) {
   const [barangays, setBarangays] = useState([]);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  // ?status=active|suspended|rejected (dashboard links)
+  const [params] = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState(() => (['active', 'suspended', 'rejected'].includes(params.get('status')) ? params.get('status') : ''));
   const [sort, setSort] = useState('newest');
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [viewTarget, setViewTarget] = useState(null);

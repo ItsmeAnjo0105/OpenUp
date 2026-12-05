@@ -40,6 +40,52 @@ const io = new Server(server, {
   cors: { origin: '*' },
 });
 
+// Online presence: a user is "online" while at least one of their browser tabs
+// holds a signed-in socket (every page joins its user channel). Psychologists
+// see this as the green dot on My Clients, for their own clients only.
+// Going offline waits a few seconds so moving between pages (which reconnects
+// the page's socket) doesn't flicker the dot.
+const presence = new Map(); // user_id -> Set(socket.id)
+const offlineTimers = new Map();
+const PRESENCE_GRACE_MS = 8000;
+const isOnline = (userId) => presence.has(Number(userId));
+async function announcePresence(user, online) {
+  if (user.role !== 'resident') return;
+  try {
+    // Only psychologists this resident is a client of (confirmed booking) hear about it.
+    const { data } = await supabase.from('Booking').select('Psychologist(user_id)')
+      .eq('resident_id', user.user_id).eq('status', 'confirmed');
+    const psychUsers = new Set((data || []).map((b) => b.Psychologist?.user_id).filter(Boolean));
+    for (const pu of psychUsers) io.to(`user-${pu}`).emit('client-presence', { user_id: user.user_id, online });
+  } catch { /* presence is best-effort */ }
+}
+function markOnline(socket, user) {
+  if (socket.data.presenceUser) return; // this socket is already counted
+  socket.data.presenceUser = { user_id: Number(user.user_id), role: user.role };
+  const id = Number(user.user_id);
+  const returning = offlineTimers.has(id); // back within the grace period: never went offline
+  clearTimeout(offlineTimers.get(id)); offlineTimers.delete(id);
+  const set = presence.get(id) || new Set();
+  const wasOnline = set.size > 0 || returning;
+  set.add(socket.id); presence.set(id, set);
+  if (!wasOnline) announcePresence(socket.data.presenceUser, true);
+}
+function markOffline(socket) {
+  const user = socket.data.presenceUser;
+  if (!user) return;
+  const set = presence.get(user.user_id);
+  if (!set) return;
+  set.delete(socket.id);
+  if (set.size > 0) return;
+  clearTimeout(offlineTimers.get(user.user_id));
+  offlineTimers.set(user.user_id, setTimeout(() => {
+    offlineTimers.delete(user.user_id);
+    if ((presence.get(user.user_id)?.size || 0) > 0) return; // came back in time
+    presence.delete(user.user_id);
+    announcePresence(user, false);
+  }, PRESENCE_GRACE_MS));
+}
+
 io.on('connection', (socket) => {
   console.log('A user connected');
 
@@ -92,18 +138,20 @@ io.on('connection', (socket) => {
     try {
       const user = jwt.verify(token, process.env.JWT_SECRET);
       socket.join(`user-${user.user_id}`);
+      markOnline(socket, user);
     } catch {
       socket.emit('chat-error', { error: 'Invalid session' });
     }
   });
 
   socket.on('disconnect', () => {
+    markOffline(socket);
     console.log('A user disconnected');
   });
 });
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
-const { TOOLS: COMPANION_TOOLS, createCompanionTools, assistantInstructions, sanitizeLinks, languageInstruction } = require('./companionAssistant');
+const { TOOLS: COMPANION_TOOLS, createCompanionTools, assistantInstructions, sanitizeLinks, languageInstruction, detectLanguage } = require('./companionAssistant');
 const companionTools = createCompanionTools(supabase);
 
 app.use(cors());
@@ -431,6 +479,8 @@ const AUDITED_READS = [
   /^\/admin\/barangays\/\d+\/analytics$/, // Super Admin opening a barangay's monitoring detail
   /^\/lgu\/me\/monitoring$/, // Barangay Administrator opening their monitoring page
   /^\/lgu\/me\/risk-cases\/\d+$/, // opening a risk case (shows the resident's identity)
+  /^\/admin\/escalations\/\d+$/, // Super Admin opening an emergency escalation (shows the resident's identity)
+  /^\/psychologists\/me\/clients\/\d+\/(profile|notes)$/, // a psychologist opening a client's profile or private notes
 ];
 // Resident actions are mostly their own wellness entries; only their privacy
 // decisions are audited. Staff actions (admin, LGU, psychologist) that change
@@ -723,6 +773,61 @@ app.get('/payments/:id/sync', requireAuth, async (req, res) => {
   }
 });
 
+// Live status for the resident booking cards, from the same slot engine the
+// booking calendar uses (so the tag can never promise a time that isn't free):
+//   available  -- has an open slot later today
+//   busy       -- in a session right now, or no open slot left today; next_slot
+//                 says when they're next free
+//   unavailable -- no open slot in this month or the next
+// Cached for 10 s so a busy booking page doesn't recompute every request.
+let bookingStatusCache = { at: 0, ids: '', value: {} };
+async function bookingStatusFor(psychologistIds) {
+  const idsKey = [...psychologistIds].sort((a, b) => a - b).join(',');
+  if (bookingStatusCache.ids === idsKey && Date.now() - bookingStatusCache.at < 10000) return bookingStatusCache.value;
+  const now = new Date();
+  const today = phDateStr(now);
+  const thisMonth = today.slice(0, 7);
+  const [y, m] = thisMonth.split('-').map(Number);
+  const nextMonth = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+
+  const { data: live } = await supabase.from('Booking').select('psychologist_id')
+    .in('psychologist_id', psychologistIds).eq('status', 'confirmed').is('completed_at', null)
+    .lte('schedule', now.toISOString()).gt('schedule', new Date(now.getTime() - SESSION_MINUTES * 60000).toISOString());
+  const inSession = new Set((live || []).map((b) => b.psychologist_id));
+
+  const firstFree = (avail, fromDate) => {
+    for (const d of Object.keys(avail).sort()) {
+      if (d >= fromDate && avail[d].slots.length) return { date: d, time: avail[d].slots[0] };
+    }
+    return null;
+  };
+  const out = {};
+  await Promise.all(psychologistIds.map(async (id) => {
+    try {
+      const cur = await computeMonthAvailability(id, thisMonth);
+      const todayInfo = cur[today];
+      let next = firstFree(cur, today);
+      if (!next) next = firstFree(await computeMonthAvailability(id, nextMonth), `${nextMonth}-01`);
+      const freeToday = Boolean(todayInfo?.slots.length);
+      let state = 'unavailable';
+      if (inSession.has(id)) state = 'busy';
+      else if (freeToday) state = 'available';
+      else if (next) state = 'busy';
+      out[id] = {
+        state,
+        in_session: inSession.has(id),
+        next_slot: next ? { date: next.date, time: next.time, end: minutesLabel(toMinutes(next.time) + SESSION_MINUTES) } : null,
+        today_hours: todayInfo?.hours || [],
+        // every slot a resident can still book today (free, not past, not overlapping a session)
+        today_slots: todayInfo?.slots || [],
+      };
+    } catch { /* leave this psychologist without a tag */ }
+  }));
+  bookingStatusCache = { at: Date.now(), ids: idsKey, value: out };
+  return out;
+}
+const phDateStr = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+
 app.get('/psychologists', async (req, res) => {
   const { data, error } = await supabase
     .from('Psychologist')
@@ -735,258 +840,32 @@ app.get('/psychologists', async (req, res) => {
 
   if (error) return res.status(500).json({ error: error.message });
 
+  const statuses = await bookingStatusFor(data.map((p) => p.psychologist_id)).catch(() => ({}));
+
   // Resolve stored storage paths to actual displayable URLs
   const withPhotoUrls = data.map((p) => ({
     ...p,
     profile_photo_url: p.profile_photo_url
       ? supabase.storage.from('psychologist-photos').getPublicUrl(p.profile_photo_url).data.publicUrl
       : null,
+    availability_status: statuses[p.psychologist_id] || null,
   }));
 
   res.json(withPhotoUrls);
 });
 
-// GET /resources?search=... — public read (residents view/search); file_url resolves
-// the storage path the same way psychologist photos do. Only published resources --
-// a draft an admin hasn't published yet never reaches residents.
-app.get('/resources', async (req, res) => {
-  let query = supabase.from('Resource').select('*').eq('is_published', true).order('created_at', { ascending: false });
-
-  const { search } = req.query;
-  if (search) query = query.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
-
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
-
-  res.json(data.map((r) => ({
-    ...r,
-    file_url: supabase.storage.from('resources').getPublicUrl(r.file_path).data.publicUrl,
-  })));
+// Wellness Resource Hub (resources, saved resources, support directory, admin
+// management) lives in resourceHub.js; same /resources and /admin/resources paths.
+require('./resourceHub').createResourceHub({
+  supabase, app, requireAuth, requireRole, upload, requireVerifiedPsychologist,
+  notify: (rows) => sendNotifications(rows), // defined further down; called only at request time
 });
 
-// GET /admin/resources — every resource, published or draft (the admin-facing
-// list; residents only ever see published ones via GET /resources above).
-app.get('/admin/resources', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data, error } = await supabase.from('Resource').select('*').order('created_at', { ascending: false });
-  if (error) return res.status(500).json({ error: error.message });
-
-  res.json(data.map((r) => ({
-    ...r,
-    file_url: supabase.storage.from('resources').getPublicUrl(r.file_path).data.publicUrl,
-  })));
-});
-
-// POST /admin/resources — multipart: file + title, description, category.
-// New resources default to unpublished (is_published=false) so "Publish
-// Resource" is a real, distinct action from "Add Resource", not a no-op.
-app.post('/admin/resources', requireAuth, requireRole('admin'), upload.single('file'), async (req, res) => {
-  const { title, description, category } = req.body;
-  if (!title || !req.file) return res.status(400).json({ error: 'title and file are required' });
-
-  const filePath = `${Date.now()}-${req.file.originalname.replace(/[^a-zA-Z0-9.\-_]/g, '_')}`;
-  const { error: uploadError } = await supabase.storage
-    .from('resources')
-    .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
-  if (uploadError) return res.status(500).json({ error: uploadError.message });
-
-  const { data, error } = await supabase
-    .from('Resource')
-    .insert([{ title, description: description || null, category: category || null, file_path: filePath, is_published: false }])
-    .select();
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json(data[0]);
-});
-
-// PATCH /admin/resources/:id — body: any of { title, description, category,
-// is_published }. Used for both editing metadata and the Publish/Unpublish toggle.
-app.patch('/admin/resources/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const { title, description, category, is_published } = req.body;
-  const updates = {};
-  if (title !== undefined) updates.title = title;
-  if (description !== undefined) updates.description = description;
-  if (category !== undefined) updates.category = category;
-  if (is_published !== undefined) updates.is_published = is_published;
-  if (Object.keys(updates).length === 0) return res.status(400).json({ error: 'Nothing to update' });
-
-  const { data, error } = await supabase.from('Resource').update(updates).eq('resource_id', req.params.id).select();
-  if (error) return res.status(500).json({ error: error.message });
-  if (!data || data.length === 0) return res.status(404).json({ error: 'Resource not found' });
-  res.json(data[0]);
-});
-
-// DELETE /admin/resources/:id — removes the row and its storage file.
-app.delete('/admin/resources/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data: existing, error: findError } = await supabase
-    .from('Resource').select('file_path').eq('resource_id', req.params.id).single();
-  if (findError || !existing) return res.status(404).json({ error: 'Resource not found' });
-
-  const { error } = await supabase.from('Resource').delete().eq('resource_id', req.params.id);
-  if (error) return res.status(500).json({ error: error.message });
-
-  try {
-    await supabase.storage.from('resources').remove([existing.file_path]);
-  } catch {
-    // best-effort -- the row is already gone either way
-  }
-  res.json({ deleted: true });
-});
-
-// Community Testimonials: public read, resident-authored, ownership-checked edit/delete.
-app.get('/testimonials', async (req, res) => {
-  const { data, error } = await supabase
-    .from('Testimonial')
-    .select('*, User(name)')
-    .order('created_at', { ascending: false });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
-});
-
-app.post('/testimonials', requireAuth, requireRole('resident'), async (req, res) => {
-  const { body } = req.body;
-  if (!body || !body.trim()) return res.status(400).json({ error: 'body is required' });
-
-  const { data, error } = await supabase
-    .from('Testimonial')
-    .insert([{ user_id: req.user.user_id, body: body.trim() }])
-    .select('*, User(name)');
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json(data[0]);
-});
-
-app.patch('/testimonials/:id', requireAuth, async (req, res) => {
-  const { body } = req.body;
-  if (!body || !body.trim()) return res.status(400).json({ error: 'body is required' });
-
-  const { data: existing, error: findError } = await supabase
-    .from('Testimonial').select('user_id').eq('testimonial_id', req.params.id).single();
-  if (findError || !existing) return res.status(404).json({ error: 'Testimonial not found' });
-  if (existing.user_id !== req.user.user_id) return res.status(403).json({ error: 'This is not your post' });
-
-  const { data, error } = await supabase
-    .from('Testimonial')
-    .update({ body: body.trim(), updated_at: new Date().toISOString() })
-    .eq('testimonial_id', req.params.id)
-    .select('*, User(name)');
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
-});
-
-// Owner can delete their own post; an admin can delete ANY post (the
-// "Remove Content" moderation action) regardless of who wrote it.
-app.delete('/testimonials/:id', requireAuth, async (req, res) => {
-  const { data: existing, error: findError } = await supabase
-    .from('Testimonial').select('user_id').eq('testimonial_id', req.params.id).single();
-  if (findError || !existing) return res.status(404).json({ error: 'Testimonial not found' });
-  if (existing.user_id !== req.user.user_id && req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'This is not your post' });
-  }
-
-  const { error } = await supabase.from('Testimonial').delete().eq('testimonial_id', req.params.id);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ deleted: true });
-});
-
-// POST /testimonials/:id/report — any signed-in user flags a post for admin
-// review. body: { reason } optional. Re-reporting an already-flagged post
-// just updates the reason rather than erroring.
-app.post('/testimonials/:id/report', requireAuth, async (req, res) => {
-  const { reason } = req.body;
-
-  const { data: existing, error: findError } = await supabase
-    .from('Testimonial').select('testimonial_id').eq('testimonial_id', req.params.id).single();
-  if (findError || !existing) return res.status(404).json({ error: 'Testimonial not found' });
-
-  const { data, error } = await supabase
-    .from('Testimonial')
-    .update({ flagged: true, flag_reason: reason || null })
-    .eq('testimonial_id', req.params.id)
-    .select('*, User(name)');
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
-});
-
-// GET /admin/testimonials?flagged=true — "Review Flagged Content". Omit the
-// query param for every post (useful for a general moderation sweep).
-app.get('/admin/testimonials', requireAuth, requireRole('admin'), async (req, res) => {
-  let query = supabase.from('Testimonial').select('*, User(name)').order('created_at', { ascending: false });
-  if (req.query.flagged === 'true') query = query.eq('flagged', true);
-
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
-});
-
-// POST /admin/testimonials/:id/keep — "Keep Content": clears the flag,
-// leaves the post itself untouched.
-app.post('/admin/testimonials/:id/keep', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data, error } = await supabase
-    .from('Testimonial')
-    .update({ flagged: false, flag_reason: null })
-    .eq('testimonial_id', req.params.id)
-    .select('*, User(name)');
-
-  if (error) return res.status(500).json({ error: error.message });
-  if (!data || data.length === 0) return res.status(404).json({ error: 'Testimonial not found' });
-  res.json(data[0]);
-});
-
-app.get('/testimonials/:id/comments', async (req, res) => {
-  const { data, error } = await supabase
-    .from('Testimonial_Comment')
-    .select('*, User(name)')
-    .eq('testimonial_id', req.params.id)
-    .order('created_at', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
-});
-
-app.post('/testimonials/:id/comments', requireAuth, requireRole('resident'), async (req, res) => {
-  const { body } = req.body;
-  if (!body || !body.trim()) return res.status(400).json({ error: 'body is required' });
-
-  const { data, error } = await supabase
-    .from('Testimonial_Comment')
-    .insert([{ testimonial_id: req.params.id, user_id: req.user.user_id, body: body.trim() }])
-    .select('*, User(name)');
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json(data[0]);
-});
-
-app.patch('/testimonials/:id/comments/:commentId', requireAuth, async (req, res) => {
-  const { body } = req.body;
-  if (!body || !body.trim()) return res.status(400).json({ error: 'body is required' });
-
-  const { data: existing, error: findError } = await supabase
-    .from('Testimonial_Comment').select('user_id').eq('comment_id', req.params.commentId).single();
-  if (findError || !existing) return res.status(404).json({ error: 'Comment not found' });
-  if (existing.user_id !== req.user.user_id) return res.status(403).json({ error: 'This is not your comment' });
-
-  const { data, error } = await supabase
-    .from('Testimonial_Comment')
-    .update({ body: body.trim(), updated_at: new Date().toISOString() })
-    .eq('comment_id', req.params.commentId)
-    .select('*, User(name)');
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
-});
-
-app.delete('/testimonials/:id/comments/:commentId', requireAuth, async (req, res) => {
-  const { data: existing, error: findError } = await supabase
-    .from('Testimonial_Comment').select('user_id').eq('comment_id', req.params.commentId).single();
-  if (findError || !existing) return res.status(404).json({ error: 'Comment not found' });
-  if (existing.user_id !== req.user.user_id) return res.status(403).json({ error: 'This is not your comment' });
-
-  const { error } = await supabase.from('Testimonial_Comment').delete().eq('comment_id', req.params.commentId);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ deleted: true });
+// Testimonials (anonymous to other residents; real author kept for moderation)
+// live in testimonials.js -- same /testimonials and /admin/testimonials paths.
+require('./testimonials').createTestimonials({
+  supabase, app, requireAuth, requireRole, detectCrisisRisk, writeAudit,
+  notify: (rows) => sendNotifications(rows), // defined just below; called only at request time
 });
 
 // Notification center: every notification is created through sendNotifications()
@@ -1383,13 +1262,6 @@ async function getLguUserIdForBarangay(barangayId) {
   return data?.[0]?.user_id || null;
 }
 
-// Same masking scheme the Dashboard's frontend already uses for its
-// today's-sessions table -- kept here too for the Reports endpoint, which is
-// a bulk/exportable view rather than a specific-client lookup (My Clients
-// already shows real names for that).
-function anonymizeResidentId(residentId) {
-  return `Anonymous #${1000 + Number(residentId)}`;
-}
 
 app.get('/psychologists/me/availability', requireAuth, requireRole('psychologist'), async (req, res) => {
   const psychologistId = await getOwnPsychologistId(req.user.user_id);
@@ -1412,14 +1284,20 @@ app.post('/psychologists/me/availability', requireAuth, requireRole('psychologis
     return res.status(400).json({ error: 'day_of_week, start_time, and end_time are required' });
   }
   if (day_of_week < 0 || day_of_week > 6) return res.status(400).json({ error: 'day_of_week must be 0-6' });
-  if (start_time >= end_time) return res.status(400).json({ error: 'start_time must be before end_time' });
+  const win = checkWindow(start_time, end_time);
+  if (win.error) return res.status(400).json({ error: win.error });
 
   const psychologistId = await getOwnPsychologistId(req.user.user_id);
   if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
 
+  const { data: sameDay } = await supabase.from('Psychologist_Availability').select('start_time, end_time')
+    .eq('psychologist_id', psychologistId).eq('day_of_week', day_of_week);
+  const clash = findOverlap(win, sameDay);
+  if (clash) return res.status(409).json({ error: `This overlaps your existing hours (${clash}). Remove or change those first.` });
+
   const { data, error } = await supabase
     .from('Psychologist_Availability')
-    .insert([{ psychologist_id: psychologistId, day_of_week, start_time, end_time }])
+    .insert([{ psychologist_id: psychologistId, day_of_week, start_time: win.start, end_time: win.end }])
     .select();
 
   if (error) return res.status(500).json({ error: error.message });
@@ -1476,10 +1354,16 @@ app.post('/psychologists/me/date-overrides', requireAuth, requireRole('psycholog
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !start_time || !end_time) {
     return res.status(400).json({ error: 'date, start_time, and end_time are required' });
   }
-  if (start_time >= end_time) return res.status(400).json({ error: 'start_time must be before end_time' });
+  const win = checkWindow(start_time, end_time);
+  if (win.error) return res.status(400).json({ error: win.error });
 
   const psychologistId = await getOwnPsychologistId(req.user.user_id);
   if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
+
+  const { data: sameDate } = await supabase.from('Psychologist_Date_Override').select('start_time, end_time')
+    .eq('psychologist_id', psychologistId).eq('date', date).eq('is_closed', false);
+  const clash = findOverlap(win, sameDate);
+  if (clash) return res.status(409).json({ error: `This overlaps hours already set for this date (${clash}). Remove or change those first.` });
 
   // A date marked closed can't also gain a window -- clear the closed marker first.
   await supabase
@@ -1491,7 +1375,7 @@ app.post('/psychologists/me/date-overrides', requireAuth, requireRole('psycholog
 
   const { data, error } = await supabase
     .from('Psychologist_Date_Override')
-    .insert([{ psychologist_id: psychologistId, date, start_time, end_time, is_closed: false }])
+    .insert([{ psychologist_id: psychologistId, date, start_time: win.start, end_time: win.end, is_closed: false }])
     .select();
 
   if (error) return res.status(500).json({ error: error.message });
@@ -1561,8 +1445,46 @@ app.delete('/psychologists/me/date-overrides', requireAuth, requireRole('psychol
 // by convention -- the app has no users outside that timezone, and Booking.schedule
 // is stored as a real UTC instant, so an explicit +08:00 offset here is what
 // correctly converts one to the other in both directions.
-function phLocalInstant(dateStr, hour) {
-  return new Date(`${dateStr}T${String(hour).padStart(2, '0')}:00:00+08:00`);
+function phLocalInstant(dateStr, hour, minute = 0) {
+  return new Date(`${dateStr}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00+08:00`);
+}
+
+// Availability times are "HH:MM" (the database may return "HH:MM:SS") in
+// quarter-hour steps, so a psychologist can start at 1:30 PM. Every session is
+// one hour (SESSION_MINUTES), so bookable start times run every hour from the
+// window's start while a full hour still fits before its end.
+const SESSION_MINUTES = 60;
+const toMinutes = (t) => {
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(String(t || ''));
+  if (!m) return null;
+  const h = Number(m[1]); const min = Number(m[2]);
+  if (h > 24 || min > 59 || (h === 24 && min !== 0)) return null;
+  return h * 60 + min;
+};
+const minutesLabel = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+const fmt12 = (mins) => { const h = Math.floor(mins / 60) % 24; return `${h % 12 === 0 ? 12 : h % 12}:${String(mins % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+function checkWindow(start, end) {
+  const s = toMinutes(start); const e = toMinutes(end);
+  if (s === null || e === null) return { error: 'Times must look like HH:MM.' };
+  if (s % 15 || e % 15) return { error: 'Use times on the quarter hour (:00, :15, :30 or :45).' };
+  if (e - s < SESSION_MINUTES) return { error: 'The end time must be at least 1 hour after the start time (sessions are 1 hour).' };
+  return { s, e, start: minutesLabel(s), end: e === 1440 ? '23:59' : minutesLabel(e) };
+}
+function findOverlap(win, rows) {
+  for (const r of rows || []) {
+    const s = toMinutes(r.start_time); const e = toMinutes(r.end_time);
+    if (s === null || e === null) continue;
+    if (win.s < e && s < win.e) return `${fmt12(s)} – ${fmt12(e)}`;
+  }
+  return null;
+}
+function windowStarts(w) {
+  const s = toMinutes(w.start_time); let e = toMinutes(w.end_time);
+  if (s === null || e === null) return [];
+  if (e === 1439) e = 1440; // "23:59" means midnight
+  const out = [];
+  for (let t = s; t + SESSION_MINUTES <= e; t += SESSION_MINUTES) out.push(t);
+  return out;
 }
 
 // GET /psychologists/:id/availability?month=YYYY-MM — for the resident's booking
@@ -1614,12 +1536,14 @@ async function computeMonthAvailability(psychologistId, month, ignoreBookingId) 
 
   if (bookingsError) fail(bookingsError);
 
-  const takenInstants = new Set();
+  const takenInstants = [];
   for (const b of bookings) {
     if (ignoreBookingId && b.booking_id === ignoreBookingId) continue;
-    takenInstants.add(new Date(b.schedule).getTime());
-    if (b.status === 'reschedule_proposed' && b.proposed_schedule) takenInstants.add(new Date(b.proposed_schedule).getTime());
+    takenInstants.push(new Date(b.schedule).getTime());
+    if (b.status === 'reschedule_proposed' && b.proposed_schedule) takenInstants.push(new Date(b.proposed_schedule).getTime());
   }
+  const SESSION_MS = SESSION_MINUTES * 60000;
+  const isTaken = (ms) => takenInstants.some((t) => Math.abs(t - ms) < SESSION_MS);
 
   const windowsByDay = {};
   for (const w of windows) {
@@ -1651,13 +1575,11 @@ async function computeMonthAvailability(psychologistId, month, ignoreBookingId) 
     const slotSet = new Set();
     const allSlotSet = new Set();
     for (const w of dayWindows) {
-      const startH = Number(w.start_time.split(':')[0]);
-      const endH = Number(w.end_time.split(':')[0]);
-      for (let h = startH; h < endH; h++) {
-        const label = `${String(h).padStart(2, '0')}:00`;
+      for (const mins of windowStarts(w)) {
+        const label = minutesLabel(mins);
         allSlotSet.add(label);
-        const instant = phLocalInstant(dateStr, h);
-        if (instant > now && !takenInstants.has(instant.getTime())) {
+        const instant = phLocalInstant(dateStr, Math.floor(mins / 60), mins % 60);
+        if (instant > now && !isTaken(instant.getTime())) {
           slotSet.add(label);
         }
       }
@@ -1665,11 +1587,19 @@ async function computeMonthAvailability(psychologistId, month, ignoreBookingId) 
 
     const slots = [...slotSet].sort();
     const allSlots = [...allSlotSet].sort();
+    const hours = dayWindows
+      .map((w) => ({ s: toMinutes(w.start_time), e: toMinutes(w.end_time) }))
+      .filter((w) => w.s !== null && w.e !== null)
+      .map((w) => ({ s: w.s, e: w.e === 1439 ? 1440 : w.e }))
+      .sort((a, b) => a.s - b.s)
+      // back-to-back windows read as one block: 9-10 + 10-11 -> 9:00-11:00
+      .reduce((acc, w) => { const last = acc[acc.length - 1]; if (last && w.s <= last.e) last.e = Math.max(last.e, w.e); else acc.push({ ...w }); return acc; }, [])
+      .map((w) => ({ start: minutesLabel(w.s), end: minutesLabel(w.e) }));
     // all_slots is every hour in the window whether or not it's actually
     // bookable, so the resident calendar can show taken/past hours in red
     // instead of just omitting them -- slots (the free subset) is unchanged
     // for anything already relying on it.
-    result[dateStr] = { available: slots.length > 0, slots, all_slots: allSlots, customized: !!dateOverrides };
+    result[dateStr] = { available: slots.length > 0, slots, all_slots: allSlots, hours, customized: !!dateOverrides };
   }
 
   return result;
@@ -1690,51 +1620,12 @@ async function getClientResidentIds(psychologistId) {
   return { ids: [...new Set((data || []).map((b) => b.resident_id))] };
 }
 
-// GET /psychologists/me/clients — roster for the "My Clients" page: every
-// resident who has (or had) a real booking with this psychologist, so they can
-// review wellness check-ins before a session.
-app.get('/psychologists/me/clients', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const psychologistId = await getOwnPsychologistId(req.user.user_id);
-  if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
-
-  const { ids: residentIds, error: idsError } = await getClientResidentIds(psychologistId);
-  if (idsError) return res.status(500).json({ error: idsError.message });
-  if (residentIds.length === 0) return res.json([]);
-
-  const { data: bookings, error: bookingsError } = await supabase
-    .from('Booking')
-    .select('resident_id, schedule, status')
-    .eq('psychologist_id', psychologistId)
-    .in('resident_id', residentIds)
-    .order('schedule', { ascending: false });
-  if (bookingsError) return res.status(500).json({ error: bookingsError.message });
-
-  const { data: users, error: usersError } = await supabase
-    .from('User')
-    .select('user_id, name, email')
-    .in('user_id', residentIds);
-  if (usersError) return res.status(500).json({ error: usersError.message });
-
-  const now = new Date();
-  const clients = users.map((u) => {
-    const theirBookings = bookings.filter((b) => b.resident_id === u.user_id);
-    // "Active" means they have a real upcoming session -- not just any
-    // history -- so it reflects who actually needs attention right now.
-    const hasUpcoming = theirBookings.some(
-      (b) => new Date(b.schedule) >= now && b.status !== 'cancelled' && b.status !== 'declined'
-    );
-    return {
-      user_id: u.user_id,
-      name: u.name,
-      email: u.email,
-      total_sessions: theirBookings.length,
-      last_session: theirBookings[0]?.schedule || null,
-      is_active: hasUpcoming,
-    };
-  });
-
-  clients.sort((a, b) => new Date(b.last_session || 0) - new Date(a.last_session || 0));
-  res.json(clients);
+// My Clients workspace (client list, profile, timeline, private progress notes,
+// follow-ups) lives in clientWorkspace.js -- same /psychologists/me/clients path.
+require('./clientWorkspace').createClientWorkspace({
+  supabase, app, requireAuth, requireRole, getOwnPsychologistId, optionalConsentsOf, isOnline,
+  sendNotifications: (rows) => sendNotifications(rows), // defined further down; called at request time
+  phDate: (d) => engYmd(d),
 });
 
 // GET /psychologists/me/clients/:residentId/wellness — mood + wellness-check
@@ -3606,99 +3497,11 @@ app.get('/lgu/me/ai-effectiveness', requireAuth, requireRole('lgu'), async (req,
   });
 });
 
-// GET /lgu/me/data-governance — real data behind Data Governance & Consent,
-// scoped to this barangay's own residents:
-//   - Consent: coverage from Consent_Record (consent_type='assessment'),
-//     tied to the one real consent gate in the app (see POST /assessment).
-//     Residents who haven't taken an assessment yet simply have no record --
-//     that's accurate, not a bug, and the page says so.
-//   - Data access: which psychologists currently have a confirmed-booking
-//     relationship with a resident here, and which Admin accounts exist
-//     (Admin has platform-wide access by design). A real access OVERVIEW,
-//     not a permission-editing tool -- there's no access-control system in
-//     this app to toggle, so "manage" here means "see who can see this."
-//   - Compliance: real, verifiable facts about this schema (RLS posture,
-//     note-privacy guarantees already enforced elsewhere), not an invented
-//     percentage against a compliance framework this app was never scored
-//     against.
-app.get('/lgu/me/data-governance', requireAuth, requireRole('lgu'), async (req, res) => {
-  const { data: me, error: meError } = await supabase
-    .from('User')
-    .select('barangay_id')
-    .eq('user_id', req.user.user_id)
-    .single();
-  if (meError || !me) return res.status(404).json({ error: 'Account not found' });
-
-  const { data: residents, error: residentsError } = await supabase
-    .from('User')
-    .select('user_id')
-    .eq('role', 'resident')
-    .eq('barangay_id', me.barangay_id);
-  if (residentsError) return res.status(500).json({ error: residentsError.message });
-  const residentIds = residents.map((r) => r.user_id);
-  const idFilter = residentIds.length ? residentIds : [0];
-
-  const { data: consents, error: consentsError } = await supabase
-    .from('Consent_Record')
-    .select('user_id, consent_type, granted_at')
-    .in('user_id', idFilter)
-    .order('granted_at', { ascending: false });
-  if (consentsError) return res.status(500).json({ error: consentsError.message });
-  const consentedResidentIds = new Set(consents.map((c) => c.user_id));
-
-  const { data: confirmedBookings, error: bookingsError } = await supabase
-    .from('Booking')
-    .select('resident_id, Psychologist(psychologist_id, User(name))')
-    .in('resident_id', idFilter)
-    .eq('status', 'confirmed');
-  if (bookingsError) return res.status(500).json({ error: bookingsError.message });
-
-  const residentsByPsychologist = new Map();
-  for (const b of confirmedBookings) {
-    const psychId = b.Psychologist?.psychologist_id;
-    if (!psychId) continue;
-    if (!residentsByPsychologist.has(psychId)) {
-      residentsByPsychologist.set(psychId, { name: b.Psychologist.User?.name || `Psychologist #${psychId}`, residentIds: new Set() });
-    }
-    residentsByPsychologist.get(psychId).residentIds.add(b.resident_id);
-  }
-  const psychologistsWithAccess = [...residentsByPsychologist.values()].map((p) => ({
-    name: p.name,
-    resident_count: p.residentIds.size,
-  }));
-
-  const { data: adminAccounts, error: adminError } = await supabase
-    .from('User')
-    .select('name')
-    .eq('role', 'admin');
-  if (adminError) return res.status(500).json({ error: adminError.message });
-
-  const consentCoverage = residentIds.length > 0
-    ? Math.round((consentedResidentIds.size / residentIds.length) * 100)
-    : null;
-
-  res.json({
-    consent: {
-      resident_count: residentIds.length,
-      residents_with_consent: consentedResidentIds.size,
-      coverage_percent: consentCoverage,
-      total_records: consents.length,
-      recent: consents.slice(0, 10),
-    },
-    data_access: {
-      psychologists: psychologistsWithAccess,
-      admin_account_count: adminAccounts.length,
-    },
-    compliance: {
-      consent_coverage_percent: consentCoverage,
-      facts: [
-        'Every database table is protected by Row Level Security; only the backend service role can read or write data directly.',
-        'Psychologist session notes are private to the psychologist who wrote them -- never visible to the resident, other psychologists, or LGU/Admin accounts.',
-        'An LGU account only ever sees aggregated, anonymized figures for barangays other than its own -- never another barangay\'s individual residents.',
-        'Resident Inquiries are private to the resident and the one psychologist they contacted -- no other resident, psychologist, or LGU/Admin account can read them.',
-      ],
-    },
-  });
+// Resource Allocation, Psychologist Directory engagement and Data Governance
+// for barangay accounts live in lguInsights.js.
+require('./lguInsights').createLguInsights({
+  supabase, app, requireAuth, requireRole, getOwnBarangayId, optionalConsentsOf,
+  getPolicyState: (a) => getPolicyState(a), consentIsCurrent: (r, st) => consentIsCurrent(r, st),
 });
 
 // GET /lgu/me/residents — the logged-in LGU's own barangay residents, with
@@ -4565,6 +4368,91 @@ app.get('/lgu/me/subscription/credit-issuances', requireAuth, requireRole('lgu')
   res.json(data);
 });
 
+// GET /lgu/me/funding — the Funding & Budget Analytics page, for the signed-in
+// barangay only (barangay_id is resolved server-side). Read-only: a barangay can
+// never change its own funded amount or balance; funding stays with the Super Admin.
+//   budget        pesos: funded / spent / remaining, straight from "Budget"
+//   transactions  itemized history, newest first:
+//                   funding  = plan allowances (Subscription_Credit_Issuance)
+//                            + admin top-ups (Budget_Funding, db/budget_funding_history.sql)
+//                   expense  = Care Credits issued to residents (Care_Credit rows;
+//                              one bulk issuance at the same moment = one line)
+//                 Anything from before itemized records existed is one clearly
+//                 labelled line, so the history always adds up to the totals.
+//   care_credits  COUNTS of credits given to residents (not pesos)
+// History is kept regardless of subscription status.
+app.get('/lgu/me/funding', requireAuth, requireRole('lgu'), async (req, res) => {
+  const barangayId = await getOwnBarangayId(req.user.user_id);
+  if (!barangayId) return res.status(404).json({ error: 'Account not found' });
+  await syncSubscriptions(barangayId);
+
+  const [budgetRes, subRes, reqRes, issuanceRes, fundingRes, creditRes] = await Promise.all([
+    supabase.from('Budget').select('total_funded, total_spent, created_at').eq('barangay_id', barangayId).maybeSingle(),
+    supabase.from('Subscription').select('*').eq('barangay_id', barangayId).maybeSingle(),
+    supabase.from('Subscription_Request').select('*').eq('barangay_id', barangayId).order('requested_at', { ascending: false }).limit(5),
+    supabase.from('Subscription_Credit_Issuance').select('issuance_id, plan_name, amount, issued_at').eq('barangay_id', barangayId),
+    supabase.from('Budget_Funding').select('funding_id, amount, source, funded_at').eq('barangay_id', barangayId),
+    supabase.from('Care_Credit').select('credit_id, amount, status, created_at, User(name)').eq('barangay_id', barangayId).order('created_at', { ascending: false }),
+  ]);
+  if (budgetRes.error) return res.status(500).json({ error: budgetRes.error.message });
+  if (creditRes.error) return res.status(500).json({ error: creditRes.error.message });
+
+  const money = (n) => Math.round(Number(n || 0) * 100) / 100;
+  const funded = money(budgetRes.data?.total_funded);
+  const spent = money(budgetRes.data?.total_spent);
+  const remaining = money(funded - spent);
+  const since = budgetRes.data?.created_at || null;
+
+  const tx = [];
+  for (const i of issuanceRes.data || []) {
+    tx.push({ id: `plan-${i.issuance_id}`, date: i.issued_at, type: 'funding', description: `${i.plan_name} allowance`, amount: money(i.amount), status: 'received' });
+  }
+  for (const b of fundingRes.data || []) {
+    tx.push({ id: `fund-${b.funding_id}`, date: b.funded_at, type: 'funding', description: 'Budget funding from OpenUp', amount: money(b.amount), status: 'received' });
+  }
+  // One bulk issuance inserts many rows at the same instant; show it as one line.
+  const groups = new Map();
+  for (const c of creditRes.data || []) {
+    const key = `${String(c.created_at).slice(0, 19)}|${Number(c.amount)}`;
+    const g = groups.get(key) || { date: c.created_at, each: money(c.amount), rows: [] };
+    g.rows.push(c); groups.set(key, g);
+  }
+  for (const [key, g] of groups) {
+    const n = g.rows.length;
+    tx.push({
+      id: `cc-${key}`, date: g.date, type: 'expense',
+      description: n === 1 ? `Care Credit issued to ${g.rows[0].User?.name || 'a resident'}` : `Care Credits issued to ${n} residents (${'\u20B1'}${g.each.toLocaleString()} each)`,
+      amount: money(g.each * n), status: 'completed', count: n,
+    });
+  }
+  const sumOf = (type) => money(tx.filter((t) => t.type === type).reduce((a, t) => a + t.amount, 0));
+  const fundingGap = money(funded - sumOf('funding'));
+  const spendingGap = money(spent - sumOf('expense'));
+  if (fundingGap > 0) tx.push({ id: 'legacy-funding', date: since, type: 'funding', description: 'Funding recorded before itemized history', amount: fundingGap, status: 'received', legacy: true });
+  if (spendingGap > 0) tx.push({ id: 'legacy-expense', date: since, type: 'expense', description: 'Spending recorded before itemized history', amount: spendingGap, status: 'completed', legacy: true });
+  tx.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+  const credits = creditRes.data || [];
+  const open = (reqRes.data || []).find((r) => OPEN_REQUEST_STATUSES.includes(r.status)) || null;
+  res.json({
+    budget: {
+      funded, spent, remaining,
+      pct_spent: funded > 0 ? Math.min(100, Math.round((spent / funded) * 1000) / 10) : 0,
+      pct_remaining: funded > 0 ? Math.max(0, Math.round((remaining / funded) * 1000) / 10) : 0,
+    },
+    subscription: serializeSubscription(subRes.data, open, { total_funded: funded, total_spent: spent, remaining }),
+    transactions: tx,
+    funding_log_ready: !fundingRes.error, // false until db/budget_funding_history.sql is run
+    care_credits: {
+      plan_included: subRes.data?.care_credits ?? null,
+      issued: credits.length,
+      issued_value: money(credits.reduce((a, c) => a + Number(c.amount), 0)),
+      used: credits.filter((c) => c.status === 'used').length,
+      unused: credits.filter((c) => c.status !== 'used').length, // available or reserved for a pending booking
+    },
+  });
+});
+
 // POST /lgu/me/subscription/requests — body: { plan_id, confirm: true }.
 // Submits a request for the barangay's next (or first) plan. Never activates
 // anything and never touches the current term.
@@ -4945,62 +4833,12 @@ app.get('/admin/heatmap-overview', requireAuth, requireRole('admin'), async (req
   }
 });
 
-// GET /admin/escalations — every emergency flag a psychologist has raised, most
-// recent first, so the Notification sent alongside it has somewhere real to lead.
-app.get('/admin/escalations', requireAuth, requireRole('admin'), async (req, res) => {
-  const { data, error } = await supabase
-    .from('Emergency_Escalation')
-    .select('*, Psychologist(User(name)), Booking(resident_id, schedule, User(name))')
-    .order('created_at', { ascending: false });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
-});
-
-// GET /admin/system-health — real, checkable signals only. No fabricated
-// "99.98% uptime" or invented error rate -- there's no monitoring/APM
-// infrastructure in this app to source that from. What IS real:
-//   - database: a live query against Supabase just succeeded or it didn't.
-//   - integrations_configured: whether each external service's credentials
-//     are actually present in this environment (not whether the service is
-//     currently reachable -- a cheap, honest proxy).
-//   - care_credit_ledger: reuses the same reconciliation check /care-credits/
-//     reconciliation already does, platform-wide -- a genuine data-integrity
-//     signal, not a vanity metric.
-//   - process_uptime_seconds: this Node process's own uptime (process.uptime()),
-//     labeled as exactly that -- not a platform-wide SLA claim, since Render's
-//     free tier can restart this process at any time.
-app.get('/admin/system-health', requireAuth, requireRole('admin'), async (req, res) => {
-  const { error: dbError } = await supabase.from('Barangay').select('barangay_id').limit(1);
-
-  const { data: credits, error: creditsError } = await supabase
-    .from('Care_Credit')
-    .select('credit_id, status');
-  let ledger = { reconciled: null, total_issued: 0, orphaned_used_credits: 0 };
-  if (!creditsError) {
-    const usedCreditIds = credits.filter((c) => c.status === 'used').map((c) => c.credit_id);
-    let linkedIds = new Set();
-    if (usedCreditIds.length > 0) {
-      const { data: linkedBookings } = await supabase
-        .from('Booking')
-        .select('care_credit_id')
-        .in('care_credit_id', usedCreditIds);
-      linkedIds = new Set((linkedBookings || []).map((b) => b.care_credit_id));
-    }
-    const orphaned = usedCreditIds.filter((id) => !linkedIds.has(id)).length;
-    ledger = { reconciled: orphaned === 0, total_issued: credits.length, orphaned_used_credits: orphaned };
-  }
-
-  res.json({
-    database: dbError ? 'offline' : 'online',
-    process_uptime_seconds: Math.round(process.uptime()),
-    integrations_configured: {
-      ai_companion: !!process.env.GROQ_API_KEY,
-      payments: !!process.env.PAYMONGO_SECRET_KEY,
-      video_sessions: !!(process.env.JAAS_APP_ID && process.env.JAAS_KEY_ID),
-    },
-    care_credit_ledger: ledger,
-  });
+// Super Admin control center (overview, attention items, activity, security,
+// analytics, live system health, emergency escalations) -- see adminOverview.js.
+require('./adminOverview').createAdminOverview({
+  supabase, app, requireAuth, requireRole, jwt, io,
+  canSignJaas: () => { try { jwt.sign({ hc: 1 }, privateKey, { algorithm: 'RS256', expiresIn: 10 }); return true; } catch { return false; } },
+  notify: (rows) => sendNotifications(rows),
 });
 
 // GET /admin/bookings?status=pending|confirmed|all (default: all except cancelled/declined)
@@ -5133,11 +4971,11 @@ const drName = (n) => (/^dr\.?\s/i.test(n) ? n : `Dr. ${n}`);
 // Is this hour one the psychologist actually offers and is still free?
 async function isOfferedSlot(psychologistId, iso, ignoreBookingId) {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime()) || d.getUTCMinutes() !== 0 || d <= new Date()) return false;
+  if (Number.isNaN(d.getTime()) || d.getUTCMinutes() % 15 !== 0 || d.getUTCSeconds() !== 0 || d <= new Date()) return false;
   const local = new Date(d.getTime() + 8 * 3600 * 1000); // Asia/Manila
   const month = `${local.getUTCFullYear()}-${String(local.getUTCMonth() + 1).padStart(2, '0')}`;
   const dateStr = `${month}-${String(local.getUTCDate()).padStart(2, '0')}`;
-  const label = `${String(local.getUTCHours()).padStart(2, '0')}:00`;
+  const label = minutesLabel(local.getUTCHours() * 60 + local.getUTCMinutes());
   const avail = await computeMonthAvailability(psychologistId, month, ignoreBookingId);
   return Boolean(avail?.[dateStr]?.slots?.includes(label));
 }
@@ -5529,25 +5367,33 @@ app.get('/psychologists/me/dashboard-summary', requireAuth, requireRole('psychol
 
   const { data: bookings, error: bookingsError } = await supabase
     .from('Booking')
-    .select('booking_id, resident_id, schedule, status')
+    .select('booking_id, resident_id, schedule, status, completed_at, consultation_mode, Payment(status)')
     .eq('psychologist_id', psychologist.psychologist_id);
 
   if (bookingsError) return res.status(500).json({ error: bookingsError.message });
 
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
-  const currentMonthKey = now.toISOString().slice(0, 7);
+  // "Today" in Philippine time (a 7 AM session is not "yesterday" just because it is still the previous day in UTC).
+  const todayStr = engYmd(now);
+  const currentMonthKey = todayStr.slice(0, 7);
+  const phDate = (iso) => engYmd(new Date(iso));
 
+  const ENDED = ['cancelled', 'declined', 'reschedule_rejected'];
   const confirmedBookings = bookings.filter((b) => b.status === 'confirmed');
-  const todaysSessions = confirmedBookings.filter((b) => b.schedule.slice(0, 10) === todayStr);
-  const completedSessions = confirmedBookings.filter((b) => new Date(b.schedule) < now);
+  const liveBookings = bookings.filter((b) => !ENDED.includes(b.status));
+  const todaysSessions = liveBookings.filter((b) => phDate(b.schedule) === todayStr).sort((a, b) => a.schedule.localeCompare(b.schedule));
+  // Completed = actually marked completed, not merely "the time has passed".
+  const completedSessions = bookings.filter((b) => b.completed_at);
+  const awaitingCompletion = confirmedBookings.filter((b) => !b.completed_at && new Date(b.schedule).getTime() + 60 * 60000 < now.getTime());
+  const upcomingWeek = confirmedBookings.filter((b) => !b.completed_at && new Date(b.schedule) > now && new Date(b.schedule).getTime() <= now.getTime() + 7 * 86400000);
+  const nextSession = confirmedBookings.filter((b) => !b.completed_at && new Date(b.schedule) > now).sort((a, b) => a.schedule.localeCompare(b.schedule))[0] || null;
   const pendingRequests = bookings.filter((b) => b.status === 'pending');
 
   // Monthly earnings: only count Payment rows actually marked 'paid' as earned. A
   // 'pending' payment is money the resident hasn't paid yet -- counting it as
   // "earnings" would claim money that was never actually received.
   const thisMonthBookingIds = confirmedBookings
-    .filter((b) => b.schedule.slice(0, 7) === currentMonthKey)
+    .filter((b) => phDate(b.schedule).slice(0, 7) === currentMonthKey)
     .map((b) => b.booking_id);
 
   let monthlyEarningsPaid = 0;
@@ -5590,7 +5436,15 @@ app.get('/psychologists/me/dashboard-summary', requireAuth, requireRole('psychol
   // Mood distribution: for each distinct resident with a confirmed booking here,
   // compare their two most recent Mood_Entry rows. Needs at least 2 entries to
   // classify at all -- a client with 0 or 1 entries is left out rather than guessed at.
-  const clientIds = [...new Set(confirmedBookings.map((b) => b.resident_id))];
+  // Only clients who allow "Share my wellness data with my psychologists"
+  // (same rule as the client wellness view); no setting recorded = shared.
+  const allClientIds = [...new Set(confirmedBookings.map((b) => b.resident_id))];
+  let clientIds = allClientIds;
+  if (allClientIds.length) {
+    const { data: consents } = await supabase.from('User_Consent').select('*').in('user_id', allClientIds);
+    const byUser = new Map((consents || []).map((c) => [c.user_id, c]));
+    clientIds = allClientIds.filter((id) => { const sh = optionalConsentsOf(byUser.get(id)); return sh === null ? true : sh.share_wellness; });
+  }
   let improving = 0;
   let stable = 0;
   let needsAttention = 0;
@@ -5624,6 +5478,11 @@ app.get('/psychologists/me/dashboard-summary', requireAuth, requireRole('psychol
     today_sessions: todaysSessions.length,
     pending_requests: pendingRequests.length,
     completed_sessions: completedSessions.length,
+    awaiting_completion: awaitingCompletion.length,
+    upcoming_7d: upcomingWeek.length,
+    next_session: nextSession ? { booking_id: nextSession.booking_id, schedule: nextSession.schedule } : null,
+    active_clients: allClientIds.length,
+    mood_sharing_clients: clientIds.length,
     monthly_earnings_paid: monthlyEarningsPaid,
     monthly_earnings_pending: monthlyEarningsPending,
     appointments_per_month: appointmentsPerMonth,
@@ -5638,89 +5497,99 @@ app.get('/psychologists/me/dashboard-summary', requireAuth, requireRole('psychol
             needs_attention_count: needsAttention,
           }
         : null,
-    todays_sessions_detail: todaysSessions.map((b) => ({
-      booking_id: b.booking_id,
-      resident_id: b.resident_id,
-      schedule: b.schedule,
-    })),
+    todays_sessions_detail: todaysSessions.map((b) => {
+      const start = new Date(b.schedule).getTime();
+      const paid = (b.Payment || []).some((p) => p.status === 'paid');
+      let state;
+      if (b.completed_at) state = 'completed';
+      else if (b.status === 'pending') state = 'pending';
+      else if (b.status !== 'confirmed') state = 'awaiting_payment';
+      else if (!paid) state = 'awaiting_payment';
+      else if (now.getTime() < start - 15 * 60000) state = 'upcoming';
+      else if (now.getTime() <= start + 60 * 60000) state = 'in_progress';
+      else state = 'needs_completion';
+      return { booking_id: b.booking_id, resident_id: b.resident_id, schedule: b.schedule, consultation_mode: b.consultation_mode, state };
+    }),
   });
 });
 
-// GET /psychologists/me/reports — Session/Earnings reports for the Reports page:
-// last 12 months of earnings (paid vs pending) and every session in that window,
-// with the resident anonymized (same masking as the Dashboard's today's-sessions
-// table) since this is a bulk/exportable view, not a specific-client lookup --
-// that's what My Clients is for.
-app.get('/psychologists/me/reports', requireAuth, requireRole('psychologist'), async (req, res) => {
+// GET /psychologists/me/session-activity?view=weekly|monthly|yearly&year=YYYY --
+// how many sessions this psychologist had per week / month (not cancelled or
+// declined, by session date in Philippine time), with how many were marked
+// completed. Same periods and summary as /lgu/me/engagement.
+app.get('/psychologists/me/session-activity', requireAuth, requireRole('psychologist'), async (req, res) => {
   const psychologistId = await getOwnPsychologistId(req.user.user_id);
   if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
-
-  const now = new Date();
-  const windowStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1));
-
-  const { data: bookings, error: bookingsError } = await supabase
-    .from('Booking')
-    .select('booking_id, resident_id, schedule, status')
-    .eq('psychologist_id', psychologistId)
-    .gte('schedule', windowStart.toISOString())
-    .order('schedule', { ascending: false });
-  if (bookingsError) return res.status(500).json({ error: bookingsError.message });
-
-  const bookingIds = bookings.map((b) => b.booking_id);
-  let payments = [];
-  if (bookingIds.length > 0) {
-    const { data, error: paymentsError } = await supabase
-      .from('Payment')
-      .select('booking_id, psychologist_payout, status')
-      .in('booking_id', bookingIds);
-    if (paymentsError) return res.status(500).json({ error: paymentsError.message });
-    payments = data;
-  }
-  const paymentByBooking = Object.fromEntries(payments.map((p) => [p.booking_id, p]));
-
-  const monthKeys = [];
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-    monthKeys.push({ key: d.toISOString().slice(0, 7), label: d.toLocaleString('default', { month: 'short', year: '2-digit', timeZone: 'UTC' }) });
-  }
-  const earningsByMonth = Object.fromEntries(monthKeys.map((m) => [m.key, { paid: 0, pending: 0 }]));
-
-  let totalPaid = 0;
-  let totalPending = 0;
-  let completedCount = 0;
-
-  const sessions = bookings.map((b) => {
-    const payment = paymentByBooking[b.booking_id] || null;
-    const monthKey = b.schedule.slice(0, 7);
-    if (payment && monthKey in earningsByMonth) {
-      if (payment.status === 'paid') earningsByMonth[monthKey].paid += Number(payment.psychologist_payout);
-      else if (payment.status === 'pending') earningsByMonth[monthKey].pending += Number(payment.psychologist_payout);
+  const view = ['weekly', 'monthly', 'yearly'].includes(req.query.view) ? req.query.view : 'weekly';
+  const today = engYmd(new Date());
+  const thisYear = Number(today.slice(0, 4));
+  const thisMonth = Number(today.slice(5, 7)) - 1;
+  const buckets = [];
+  let year = thisYear;
+  if (view === 'weekly') {
+    const monday = engAddDays(today, -((new Date(`${today}T12:00:00+08:00`).getUTCDay() + 6) % 7));
+    for (let i = 11; i >= 0; i -= 1) { const start = engAddDays(monday, -7 * i); buckets.push({ start, end: engAddDays(start, 6) }); }
+  } else if (view === 'monthly') {
+    for (let i = 11; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(thisYear, thisMonth - i, 1));
+      const y = d.getUTCFullYear(); const m = d.getUTCMonth();
+      buckets.push({ start: `${y}-${String(m + 1).padStart(2, '0')}-01`, end: engMonthEnd(y, m) });
     }
-    if (payment?.status === 'paid') totalPaid += Number(payment.psychologist_payout);
-    if (payment?.status === 'pending') totalPending += Number(payment.psychologist_payout);
-    if (b.status === 'confirmed' && new Date(b.schedule) < now) completedCount += 1;
-
-    return {
-      booking_id: b.booking_id,
-      client: anonymizeResidentId(b.resident_id),
-      schedule: b.schedule,
-      status: b.status,
-      payout: payment ? Number(payment.psychologist_payout) : null,
-      payment_status: payment?.status || null,
-    };
+  } else {
+    year = Number(req.query.year) || thisYear;
+    if (year > thisYear || year < 2000) return res.status(400).json({ error: 'Choose a year up to this year.' });
+    for (let m = 0; m < 12; m += 1) buckets.push({ start: `${year}-${String(m + 1).padStart(2, '0')}-01`, end: engMonthEnd(year, m) });
+  }
+  let current; let previous;
+  if (view === 'yearly') {
+    const end = year === thisYear ? today : `${year}-12-31`;
+    current = { start: `${year}-01-01`, end };
+    previous = { start: `${year - 1}-01-01`, end: `${year - 1}${end.slice(4)}` };
+  } else {
+    current = { start: buckets[11].start, end: today };
+    previous = { start: buckets[10].start, end: buckets[10].end };
+  }
+  const { data: rows, error } = await supabase.from('Booking')
+    .select('schedule, status, completed_at').eq('psychologist_id', psychologistId)
+    .not('status', 'in', '(cancelled,declined,reschedule_rejected)');
+  if (error) return res.status(500).json({ error: 'Could not load session activity.' });
+  // Only sessions up to today count as "held" (future bookings aren't activity yet).
+  const sessions = rows.map((r) => ({ day: engYmd(new Date(r.schedule)), completed: !!r.completed_at })).filter((r) => r.day <= today);
+  const inRange = (a, b) => sessions.filter((x) => x.day >= a && x.day <= b);
+  const firstYear = sessions.length ? Number(sessions.map((x) => x.day).sort()[0].slice(0, 4)) : thisYear;
+  const series = buckets.map((b, i) => {
+    const future = b.start > today;
+    let label; let rangeLabel;
+    if (view === 'weekly') {
+      const prevMonth = i > 0 ? buckets[i - 1].start.slice(5, 7) : null;
+      label = prevMonth === b.start.slice(5, 7) ? engFmt(b.start, { day: 'numeric' }) : engFmt(b.start, { month: 'short', day: 'numeric' });
+      rangeLabel = `${engFmt(b.start, { month: 'short', day: 'numeric' })} – ${engFmt(b.end, { month: 'short', day: 'numeric', year: 'numeric' })}${b.end > today ? ' (so far)' : ''}`;
+    } else {
+      const month = engFmt(b.start, { month: 'short' });
+      label = view === 'monthly' && (i === 0 || b.start.slice(5, 7) === '01') ? `${month} '${b.start.slice(2, 4)}` : month;
+      rangeLabel = `${engFmt(b.start, { month: 'long', year: 'numeric' })}${b.start <= today && b.end > today ? ' (so far)' : ''}`;
+    }
+    const inB = future ? [] : inRange(b.start, b.end);
+    return { label, range_label: rangeLabel, start: b.start, end: b.end, sessions: future ? null : inB.length, completed: future ? null : inB.filter((x) => x.completed).length, future };
   });
-
+  const cur = inRange(current.start, current.end).length;
+  const prev = inRange(previous.start, previous.end).length;
   res.json({
-    sessions,
-    earnings_by_month: monthKeys.map((m) => ({ month: m.label, ...earningsByMonth[m.key] })),
-    totals: {
-      total_sessions: bookings.length,
-      completed_sessions: completedCount,
-      total_paid: totalPaid,
-      total_pending: totalPending,
+    view, year,
+    available_years: Array.from({ length: thisYear - firstYear + 1 }, (_, i) => thisYear - i),
+    series,
+    summary: {
+      current: cur, previous: prev,
+      change_pct: prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null,
+      current_range: `${engFmt(current.start, { month: 'short', day: 'numeric' })} – ${engFmt(current.end, { month: 'short', day: 'numeric', year: 'numeric' })}`,
+      previous_range: `${engFmt(previous.start, { month: 'short', day: 'numeric' })} – ${engFmt(previous.end, { month: 'short', day: 'numeric', year: 'numeric' })}`,
     },
   });
 });
+
+// GET /psychologists/me/reports lives in psychReports.js (sessions, earnings,
+// payment history for the signed-in psychologist over a date range).
+require('./psychReports').createPsychReports({ supabase, app, requireAuth, requireRole, getOwnPsychologistId });
 
 // POST /bookings/:id/accept — confirms the request: consumes the reserved credit (if
 // any) and creates the Payment. See db/booking_accept_decline.sql.
@@ -7244,196 +7113,11 @@ app.get('/jitsi-token/:bookingId', requireAuth, async (req, res) => {
   res.json({ token, room: `${process.env.JAAS_APP_ID}/${roomName}` });
 });
 
-app.get('/group-sessions', async (req, res) => {
-  const { data, error } = await supabase
-    .from('Group_Session')
-    .select('*, Psychologist(psychologist_id, User(name)), Group_Session_Participant(participant_id)')
-    .eq('status', 'scheduled')
-    .order('schedule', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  // Participant count only -- never the list of who's in it, same identity
-  // boundary as the rest of this app's resident-facing views.
-  res.json(data.map((s) => ({
-    ...s,
-    participant_count: s.Group_Session_Participant?.length || 0,
-    Group_Session_Participant: undefined,
-  })));
-});
-
-// POST /group-sessions/:id/join — registers this resident for a scheduled
-// group session, refusing once max_participants is already reached. This is
-// what makes "max participants" a real cap instead of a decorative number;
-// the resident's client only navigates into the Jitsi room after this succeeds.
-app.post('/group-sessions/:id/join', requireAuth, requireRole('resident'), async (req, res) => {
-  const { data: session, error: findError } = await supabase
-    .from('Group_Session')
-    .select('group_session_id, status, max_participants, Group_Session_Participant(participant_id)')
-    .eq('group_session_id', req.params.id)
-    .single();
-
-  if (findError || !session) return res.status(404).json({ error: 'Group session not found' });
-  if (session.status !== 'scheduled') return res.status(409).json({ error: 'This session is no longer available to join.' });
-
-  const currentCount = session.Group_Session_Participant?.length || 0;
-  if (currentCount >= session.max_participants) {
-    return res.status(409).json({ error: 'This session is full.' });
-  }
-
-  const { error } = await supabase
-    .from('Group_Session_Participant')
-    .insert([{ group_session_id: req.params.id, resident_id: req.user.user_id }]);
-
-  // A duplicate join (already registered, e.g. rejoining after a dropped
-  // connection) is fine -- not an error, just a no-op.
-  if (error && error.code !== '23505') return res.status(500).json({ error: error.message });
-
-  res.json({ joined: true });
-});
-
-// GET /psychologists/me/group-sessions — the ones this psychologist is hosting,
-// for the "Facilitate Session" view (My Clients has the roster, this has the
-// sessions themselves).
-app.get('/psychologists/me/group-sessions', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const psychologistId = await getOwnPsychologistId(req.user.user_id);
-  if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
-
-  const { data, error } = await supabase
-    .from('Group_Session')
-    .select('*, Group_Session_Participant(participant_id)')
-    .eq('psychologist_id', psychologistId)
-    .order('schedule', { ascending: true });
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data.map((s) => ({
-    ...s,
-    participant_count: s.Group_Session_Participant?.length || 0,
-    Group_Session_Participant: undefined,
-  })));
-});
-
-// POST /group-sessions — schedules a new one this psychologist will host. Without
-// this there'd be no way to ever create a Group_Session row, so "Facilitate
-// Session" would have nothing to facilitate.
-app.post('/group-sessions', requireAuth, requireRole('psychologist'), requireVerifiedPsychologist, async (req, res) => {
-  const { topic, schedule, max_participants } = req.body;
-  if (!topic || !schedule) return res.status(400).json({ error: 'topic and schedule are required' });
-
-  const cap = max_participants === undefined ? 8 : Number(max_participants);
-  if (!Number.isInteger(cap) || cap < 1 || cap > 8) {
-    return res.status(400).json({ error: 'max_participants must be a whole number between 1 and 8' });
-  }
-
-  const psychologistId = await getOwnPsychologistId(req.user.user_id);
-  if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
-
-  const { data, error } = await supabase
-    .from('Group_Session')
-    .insert([{ psychologist_id: psychologistId, topic, schedule, max_participants: cap }])
-    .select();
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json(data[0]);
-});
-
-// Shared ownership check for the status/reschedule actions below -- every one
-// of them needs "is this session actually mine" before touching it.
-async function getOwnedGroupSession(groupSessionId, userId) {
-  const psychologistId = await getOwnPsychologistId(userId);
-  if (!psychologistId) return { error: 'No psychologist profile found for this account', status: 404 };
-
-  const { data: session, error } = await supabase
-    .from('Group_Session')
-    .select('group_session_id, psychologist_id')
-    .eq('group_session_id', groupSessionId)
-    .single();
-
-  if (error || !session) return { error: 'Group session not found', status: 404 };
-  if (session.psychologist_id !== psychologistId) return { error: 'This is not your session', status: 403 };
-  return { session };
-}
-
-app.post('/group-sessions/:id/complete', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const { error: ownErr, status } = await getOwnedGroupSession(req.params.id, req.user.user_id);
-  if (ownErr) return res.status(status).json({ error: ownErr });
-
-  const { data, error } = await supabase
-    .from('Group_Session')
-    .update({ status: 'completed' })
-    .eq('group_session_id', req.params.id)
-    .select();
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
-});
-
-app.post('/group-sessions/:id/cancel', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const { error: ownErr, status } = await getOwnedGroupSession(req.params.id, req.user.user_id);
-  if (ownErr) return res.status(status).json({ error: ownErr });
-
-  const { data, error } = await supabase
-    .from('Group_Session')
-    .update({ status: 'cancelled' })
-    .eq('group_session_id', req.params.id)
-    .select();
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
-});
-
-app.patch('/group-sessions/:id/reschedule', requireAuth, requireRole('psychologist'), async (req, res) => {
-  const { schedule } = req.body;
-  if (!schedule) return res.status(400).json({ error: 'schedule is required' });
-
-  const { error: ownErr, status } = await getOwnedGroupSession(req.params.id, req.user.user_id);
-  if (ownErr) return res.status(status).json({ error: ownErr });
-
-  const { data, error } = await supabase
-    .from('Group_Session')
-    .update({ schedule })
-    .eq('group_session_id', req.params.id)
-    .select();
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
-});
-
-// Reuses the same JWT-signing logic as /jitsi-token, but keyed by group_session_id
-app.get('/group-session-token/:groupSessionId', requireAuth, async (req, res) => {
-  const { groupSessionId } = req.params;
-  // Only the hosting psychologist and residents who joined get a token.
-  const { data: gs } = await supabase
-    .from('Group_Session').select('group_session_id, status, Psychologist(user_id)').eq('group_session_id', groupSessionId).maybeSingle();
-  if (!gs) return res.status(404).json({ error: 'Group session not found' });
-  const isHost = gs.Psychologist?.user_id === req.user.user_id;
-  let isParticipant = false;
-  if (!isHost) {
-    const { data: part } = await supabase.from('Group_Session_Participant')
-      .select('participant_id').eq('group_session_id', groupSessionId).eq('resident_id', req.user.user_id).maybeSingle();
-    isParticipant = Boolean(part);
-  }
-  if (!isHost && !isParticipant) return res.status(403).json({ error: 'Join this group session first' });
-  if (gs.status && gs.status !== 'scheduled') return res.status(409).json({ error: 'This group session is no longer open' });
-  const name = req.user.name;
-
-  const roomName = `openup-group-${groupSessionId}`;
-  const isModerator = isHost;
-
-  const payload = {
-    aud: 'jitsi',
-    iss: 'chat',
-    sub: process.env.JAAS_APP_ID,
-    room: roomName,
-    exp: Math.floor(Date.now() / 1000) + 60 * 60,
-    context: {
-      user: { name: name || 'Guest', moderator: isModerator },
-      features: { livestreaming: false, recording: false, transcription: false },
-    },
-  };
-
-  const token = jwt.sign(payload, privateKey, {
-    algorithm: 'RS256',
-    header: { kid: process.env.JAAS_KEY_ID },
-  });
-
-  res.json({ token, room: `${process.env.JAAS_APP_ID}/${roomName}` });
+// Group Sessions (schedule / edit / cancel / complete / attendance, resident
+// registration and the room token) live in groupSessions.js -- same paths.
+require('./groupSessions').createGroupSessions({
+  supabase, app, requireAuth, requireRole, requireVerifiedPsychologist, getOwnPsychologistId, jwt, privateKey,
+  sendNotifications: (rows) => sendNotifications(rows),
 });
 
 // POST /auth/signup
@@ -8862,7 +8546,10 @@ function sanitizeJournalAnalysis(parsed) {
 // actually mentioned, deeper insights, a reflection question, and a dynamic
 // recommendation set generated from THIS transcript -- not a static lookup
 // table keyed by one of 7 emotion buckets.
-async function generateJournalAnalysis(transcript, isCrisis) {
+// Progressive, personalized recommendations (server/recommendations.js).
+const recEngine = require('./recommendations').createRecommendationEngine({ supabase, detectLanguage, callModel: callCompanionModel });
+
+async function generateJournalAnalysis(transcript, isCrisis, context = { history: [], helped: [], signals: [], distress_count: 0 }) {
   const prompt = `You are an AI assistant inside a mental wellness app. Analyze this personal voice journal entry and respond with ONLY a single valid JSON object -- no markdown, no code fences, no text before or after it, no asterisks or other markdown inside any string value. Use this exact shape:
 
 {
@@ -8879,37 +8566,47 @@ async function generateJournalAnalysis(transcript, isCrisis) {
   "recommendations": array of 2-4 objects, each {"title": short action title, "explanation": what to do, "why_it_helps": why this specifically helps given THEIR situation, "how_to": a simple realistic step}
 }
 
-For recommendations: do NOT default to breathing exercises, meditation, journaling, or "talk to a psychologist" for every entry -- only include one of those if it is genuinely the best fit for what they described. Every recommendation must be concrete, practical, and tailored to their actual words, never generic.${
-  isCrisis
-    ? ' This entry was flagged for possible self-harm, suicidal thoughts, abuse, or danger -- the app is separately already surfacing its own crisis support UI for this (verified local emergency contacts and a path to a licensed psychologist), so you do not need to and should not invent hotline numbers or generic "call a crisis line" advice. key_concerns and emotional_insights should reflect the seriousness honestly, and the recommendations array should contain exactly one entry about connecting with a licensed psychologist through the app right now or reaching out to someone they trust immediately -- not an independent coping tip.'
-    : ''
-}
+${recEngine.promptAddon(context, isCrisis, transcript)}
 Never diagnose. Everyday feeling words (sad, anxious, afraid, angry) are fine, but never use a clinical/diagnostic label as if it were a conclusion about the person -- no "depression", "PTSD", "disorder", "clinically anxious", or similar, even phrased tentatively ("may have depression" is still a diagnosis). Describe only what their actual words express. Never state an emotional interpretation as a fact; every summary, insight, and concern is a possible interpretation, not a certainty.
 
 Journal entry: "${transcript.replace(/"/g, "'")}"`;
 
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'openai/gpt-oss-20b',
-      messages: [{ role: 'user', content: prompt }],
-      // gpt-oss's reasoning chain alone regularly runs 1000+ tokens before it even
-      // starts the actual JSON -- measured truncation (finish_reason: "length") at
-      // 1600, clean completion at 3500, so this is set with real headroom above that.
-      max_tokens: 4500,
-    }),
+  // Same model helper as the AI Companion: switches to the second model when
+  // the first is at its per-minute limit, instead of failing the analysis.
+  const { res, data } = await callCompanionModel({
+    messages: [{ role: 'user', content: prompt }],
+    // gpt-oss's reasoning chain can run long before it starts the JSON; low
+    // reasoning effort plus generous headroom avoids a truncated reply.
+    max_tokens: 4500,
+    reasoning_effort: 'low',
   });
-
-  const data = await res.json();
   const raw = data?.choices?.[0]?.message?.content;
   if (!res.ok || !raw) throw new Error('Journal analysis unavailable');
 
   const parsed = JSON.parse(stripJsonFences(raw));
-  return sanitizeJournalAnalysis(parsed);
+  return { analysis: sanitizeJournalAnalysis(parsed), raw: parsed };
+}
+
+// Analysis + support level for one entry. The AI result (or the offline
+// fallback) is finalized on the server: Level 3 only for an explicit safety
+// statement, Level 2 for a recurring/worsening pattern, otherwise self-care.
+async function analyzeJournalEntry(transcript, isCrisis, userId, journalId = null) {
+  let context;
+  try { context = await recEngine.buildContext(userId, journalId); } catch { context = { history: [], helped: [], signals: [], distress_count: 0, pattern: false }; }
+  let analysis;
+  let raw = {};
+  try {
+    ({ analysis, raw } = await generateJournalAnalysis(transcript, isCrisis, context));
+  } catch {
+    analysis = generateFallbackJournalAnalysis(transcript, isCrisis);
+  }
+  const explicitKeyword = await detectCrisisRiskByKeyword(transcript).catch(() => false);
+  return { ...analysis, ...recEngine.finalize(raw, analysis, { isCrisis, explicitKeyword, context, transcript }) };
+}
+async function supportFields(analysis) {
+  return (await recEngine.hasSupportColumns())
+    ? { support_level: analysis.support_level, support_message: analysis.support_message, feeling_phrase: analysis.feeling_phrase }
+    : {};
 }
 
 // Last-resort fallback if the LLM call itself fails -- reuses the same local
@@ -8995,12 +8692,7 @@ app.post('/voice-journal', requireAuth, upload.single('audio'), async (req, res)
     // Step 2: the full structured AI Reflection -- emotional summary, why they
     // might feel this way, key concerns actually mentioned, insights, a
     // reflection question, and recommendations generated from THIS transcript.
-    let analysis;
-    try {
-      analysis = await generateJournalAnalysis(transcript, isCrisis);
-    } catch {
-      analysis = generateFallbackJournalAnalysis(transcript, isCrisis);
-    }
+    const analysis = await analyzeJournalEntry(transcript, isCrisis, userId);
     // classifyEmotionLocally still backs content_indicators (used elsewhere, e.g.
     // Daily Insights' keyword correlation) and is the fallback when the AI
     // declined to classify an emotion at all.
@@ -9037,6 +8729,7 @@ app.post('/voice-journal', requireAuth, upload.single('audio'), async (req, res)
         reflection_question: analysis.reflection_question,
         positive_signs: analysis.positive_signs,
         recommendations: analysis.recommendations,
+        ...(await supportFields(analysis)),
         risk_flag: isCrisis,
         audio_path: audioPath,
         duration_seconds: duration_seconds ? Number(duration_seconds) : null,
@@ -9127,12 +8820,7 @@ app.patch('/voice-journal/:id', requireAuth, async (req, res) => {
 
     if (regenerate) {
       const isCrisis = await detectCrisisRisk(transcript);
-      let analysis;
-      try {
-        analysis = await generateJournalAnalysis(transcript, isCrisis);
-      } catch {
-        analysis = generateFallbackJournalAnalysis(transcript, isCrisis);
-      }
+      const analysis = await analyzeJournalEntry(transcript, isCrisis, req.user.user_id, existing.journal_id);
       const { label: localEmotion, indicators: contentIndicators } = classifyEmotionLocally(transcript);
 
       Object.assign(updates, {
@@ -9147,6 +8835,7 @@ app.patch('/voice-journal/:id', requireAuth, async (req, res) => {
         reflection_question: analysis.reflection_question,
         positive_signs: analysis.positive_signs,
         recommendations: analysis.recommendations,
+        ...(await supportFields(analysis)),
         risk_flag: isCrisis,
         title: title !== undefined ? updates.title : (analysis.title || existing.title),
       });
@@ -9163,7 +8852,8 @@ app.patch('/voice-journal/:id', requireAuth, async (req, res) => {
 // PATCH /voice-journal/:id/recommendations/:index — toggle one recommendation's
 // completed flag within the entry's own stored recommendations array.
 app.patch('/voice-journal/:id/recommendations/:index', requireAuth, async (req, res) => {
-  const { completed } = req.body;
+  // status: 'todo' | 'done' | 'saved' (older clients send completed: true/false)
+  const status = ['todo', 'done', 'saved'].includes(req.body?.status) ? req.body.status : (req.body?.completed ? 'done' : 'todo');
   const index = Number(req.params.index);
 
   const { data: existing, error: findError } = await supabase
@@ -9177,7 +8867,12 @@ app.patch('/voice-journal/:id/recommendations/:index', requireAuth, async (req, 
 
   const recommendations = Array.isArray(existing.recommendations) ? [...existing.recommendations] : [];
   if (!recommendations[index]) return res.status(404).json({ error: 'Recommendation not found' });
-  recommendations[index] = { ...recommendations[index], completed: Boolean(completed) };
+  const now = new Date().toISOString();
+  recommendations[index] = {
+    ...recommendations[index], status, completed: status === 'done',
+    done_at: status === 'done' ? (recommendations[index].done_at || now) : null,
+    saved_at: status === 'saved' ? now : null,
+  };
 
   const { data, error } = await supabase
     .from('Voice_Journal')
@@ -9186,6 +8881,44 @@ app.patch('/voice-journal/:id/recommendations/:index', requireAuth, async (req, 
     .select('recommendations');
   if (error) return res.status(500).json({ error: error.message });
   res.json(data[0]);
+});
+
+// POST /voice-journal/:id/recommendations/:index/alternative -- "Try another":
+// replaces a not-yet-done suggestion with a different activity.
+app.post('/voice-journal/:id/recommendations/:index/alternative', requireAuth, async (req, res) => {
+  const index = Number(req.params.index);
+  const { data: entry } = await supabase.from('Voice_Journal').select('*').eq('journal_id', req.params.id).eq('user_id', req.user.user_id).maybeSingle();
+  if (!entry) return res.status(404).json({ error: 'Journal entry not found' });
+  const recommendations = Array.isArray(entry.recommendations) ? [...entry.recommendations] : [];
+  const current = recommendations[index];
+  if (!current) return res.status(404).json({ error: 'Recommendation not found' });
+  if (current.status === 'done' || current.completed) return res.status(409).json({ error: 'This one is already done.' });
+  if (current.kind === 'safety' || current.kind === 'professional') return res.status(409).json({ error: 'Support options stay available.' });
+  const next = await recEngine.alternative(entry, index, req.user.user_id);
+  if (!next) return res.status(503).json({ error: 'No other suggestion right now. Please try again later.' });
+  recommendations[index] = { ...next, id: index, status: 'todo', completed: false, replaced: [...(current.replaced || []), current.title].slice(-5) };
+  const { data, error } = await supabase.from('Voice_Journal').update({ recommendations }).eq('journal_id', entry.journal_id).select('recommendations');
+  if (error) return res.status(500).json({ error: 'Could not save the new suggestion.' });
+  res.json(data[0]);
+});
+
+// GET /voice-journal-recommendations/overview -- the resident's saved and
+// completed activities across their own entries.
+app.get('/voice-journal-recommendations/overview', requireAuth, requireRole('resident'), async (req, res) => {
+  const { data, error } = await supabase.from('Voice_Journal').select('journal_id, created_at, title, recommendations')
+    .eq('user_id', req.user.user_id).order('created_at', { ascending: false }).limit(60);
+  if (error) return res.status(500).json({ error: 'Could not load your activities.' });
+  const saved = [];
+  const done = [];
+  for (const j of data) {
+    (Array.isArray(j.recommendations) ? j.recommendations : []).forEach((r, i) => {
+      const item = { journal_id: j.journal_id, index: i, entry_title: j.title, entry_date: j.created_at, title: r.title, explanation: r.explanation, how_to: r.how_to };
+      if (r.status === 'saved') saved.push({ ...item, saved_at: r.saved_at });
+      if (r.status === 'done' || r.completed) done.push({ ...item, done_at: r.done_at || null });
+    });
+  }
+  done.sort((a, b) => String(b.done_at || b.entry_date).localeCompare(String(a.done_at || a.entry_date)));
+  res.json({ saved, completed: done.slice(0, 30), completed_count: done.length });
 });
 
 // DELETE /voice-journal/:id — removes the entry (transcript, analysis, and
@@ -9954,18 +9687,25 @@ app.get('/insights/user/:userId', requireAuth, requireRole('resident'), ownRecor
     const counts = {};
     thisWeekEntries.forEach((e) => {
       const key = e.mood_label || MOOD_LABELS[e.mood_level] || 'Logged';
-      if (!counts[key]) counts[key] = { count: 0, level: e.mood_level };
+      if (!counts[key]) counts[key] = { count: 0, level: e.mood_level, last: '' };
       counts[key].count += 1;
+      if (String(e.entry_date) > counts[key].last) counts[key].last = String(e.entry_date);
     });
-    const [topLabel, topInfo] = Object.entries(counts).sort((a, b) => b[1].count - a[1].count)[0];
+    // Ties go to the most recent check-in; with no repeat at all, say "lately"
+    // instead of calling a one-off the "top" mood.
+    const [topLabel, topInfo] = Object.entries(counts)
+      .sort((a, b) => b[1].count - a[1].count || b[1].last.localeCompare(a[1].last))[0];
+    const repeated = topInfo.count > 1 || thisWeekEntries.length === 1;
 
     cards.push({
       type: 'mood',
-      label: 'Top Mood',
+      label: repeated ? 'Top Mood' : 'Latest Mood',
       icon: EMOJI_BY_MOOD_LABEL[topLabel] || MOOD_EMOJI[topInfo.level] || '😐',
       accentColor: INSIGHT_COLORS.mood,
-      title: `"${topLabel}" was your top mood`,
-      subtext: `Logged ${topInfo.count} out of ${thisWeekEntries.length} days this week.`,
+      title: repeated ? `"${topLabel}" was your top mood` : `Lately you've felt "${topLabel}"`,
+      subtext: repeated
+        ? `You picked it on ${topInfo.count} of your ${thisWeekEntries.length} check-in${thisWeekEntries.length === 1 ? '' : 's'} this week.`
+        : `Each of your ${thisWeekEntries.length} check-ins this week was a different mood.`,
     });
   }
 

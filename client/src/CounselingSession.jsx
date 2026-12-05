@@ -252,14 +252,14 @@ function CounselingSession({ bookingId, name, role }) {
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               rows={5}
-              placeholder="Notes for your own reference..."
+              placeholder="A short summary your client can read (use Private progress notes in My Clients for notes only you see)..."
               className="w-full border border-brand-ink/15 rounded-lg px-3 py-2 text-sm resize-none"
             />
             <div className="flex items-center gap-3 mt-2">
               <button
                 onClick={() => confirmAction({
                   title: 'Save Session Notes',
-                  message: 'These notes are saved to the client\'s confidential record.',
+                  message: 'Your client will be able to read this summary. For notes only you can see, use Private progress notes in the client\'s profile.',
                   question: 'Are you sure you want to save these session notes?',
                   cancelLabel: 'Continue Editing', confirmLabel: 'Yes, Save Notes', tone: 'neutral',
                   onConfirm: saveNotes,

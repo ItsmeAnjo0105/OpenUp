@@ -387,3 +387,64 @@ html.app-shell body {
     overflow: visible;
   }
 }
+
+/* Celebration after completing a wellness activity (components/Celebration.jsx):
+   gentle, short, no flashing. Fully static for people who prefer reduced motion. */
+@keyframes ou-confetti {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 0; }
+  12% { opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 0; }
+}
+@keyframes ou-pop {
+  0% { transform: scale(0.85); opacity: 0; }
+  60% { transform: scale(1.03); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes ou-heart {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.18); }
+  70% { transform: scale(0.96); }
+}
+@keyframes ou-sprout {
+  from { transform: scaleY(0); opacity: 0; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+@keyframes ou-sparkle {
+  0%, 100% { opacity: 0.4; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+.ou-confetti { animation: ou-confetti 2.4s cubic-bezier(0.2, 0.7, 0.3, 1) forwards; opacity: 0; }
+.ou-pop { animation: ou-pop 0.45s ease-out both; }
+.ou-heart { animation: ou-heart 1.2s ease-in-out 0.3s 2; }
+.ou-sprout { animation: ou-sprout 0.9s ease-out 0.15s both; }
+.ou-sparkle { animation: ou-sparkle 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .ou-confetti { display: none; }
+  .ou-pop, .ou-heart, .ou-sprout, .ou-sparkle { animation: none; opacity: 1; transform: none; }
+}
+
+/* Guided breathing circle: no motion for people who prefer reduced motion. */
+@media (prefers-reduced-motion: reduce) { .ou-breath { transition: none !important; } }
+
+/* Daily Insights cards: tinted in their own accent; deeper tint, lift and outline on hover/focus. */
+.ou-insight {
+  background-color: color-mix(in srgb, var(--accent) 9%, white);
+  border-color: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+/* label text uses a darker shade of the accent so light accents (yellow, peach) stay readable */
+.ou-insight .ou-insight-label { color: color-mix(in srgb, var(--accent) 50%, #1C2420); }
+.ou-insight .ou-insight-icon { background-color: color-mix(in srgb, var(--accent) 20%, white); }
+.ou-insight:hover, .ou-insight:focus-visible {
+  background-color: color-mix(in srgb, var(--accent) 17%, white);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 8px 22px -12px color-mix(in srgb, var(--accent) 70%, transparent);
+  transform: translateY(-2px);
+}
+.ou-insight:hover .ou-insight-icon, .ou-insight:focus-visible .ou-insight-icon {
+  background-color: color-mix(in srgb, var(--accent) 32%, white);
+  transform: scale(1.08) rotate(-4deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ou-insight:hover, .ou-insight:focus-visible { transform: none; }
+  .ou-insight:hover .ou-insight-icon, .ou-insight:focus-visible .ou-insight-icon { transform: none; }
+}

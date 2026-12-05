@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState } from 'react';
 import Sidebar from './Sidebar';
 import ReminderBanner from './ReminderBanner';
 import CallNotificationBanner from './CallNotificationBanner';
 import NotificationBell from './NotificationBell';
-import { API_URL, authHeader, dashboardPathForRole, getStoredUser } from '../config';
 import { useAppShell } from '../utils/useAppShell';
+import { useSessionGuard } from '../utils/sessionGuard';
+import SessionLoading from './SessionLoading';
 
 // Mirrors PsychologistLayout/LguLayout/AdminLayout: owns the auth/role guard
 // once here. Without this, a logged-in admin/lgu/psychologist landing on
@@ -13,34 +13,10 @@ import { useAppShell } from '../utils/useAppShell';
 // resident UI with their own real account data instead of being routed home.
 function Layout({ children }) {
   useAppShell(); // only <main> scrolls, never the page behind it
-  const [checking, setChecking] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const navigate = useNavigate();
-  const user = getStoredUser();
+  const { ready } = useSessionGuard('resident');
 
-  useEffect(() => {
-    if (!user) {
-      navigate('/', { state: { authMode: 'login' } });
-      return;
-    }
-    if (user.role !== 'resident') {
-      navigate(dashboardPathForRole(user.role));
-      return;
-    }
-
-    fetch(`${API_URL}/auth/me`, { headers: authHeader() })
-      .then((res) => {
-        if (!res.ok) throw new Error('invalid session');
-        setChecking(false);
-      })
-      .catch(() => {
-        localStorage.removeItem('openup_token');
-        localStorage.removeItem('openup_user');
-        navigate('/', { state: { authMode: 'login' } });
-      });
-  }, []);
-
-  if (checking) return null;
+  if (!ready) return <SessionLoading />;
 
   return (
     <div className="flex h-dvh overflow-hidden bg-brand-bg">

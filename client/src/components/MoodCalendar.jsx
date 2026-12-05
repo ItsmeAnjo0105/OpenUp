@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { API_URL } from '../config';
 import { emojiForEntry, labelForEntry } from '../utils/emotions';
 
-const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// Soft tints matching the dashboard mood chart (low = warm ... calm = green).
+const LEVEL_TINT = { 1: '#C8664A2E', 2: '#DE945533', 3: '#AEB5B040', 4: '#6FAE8E38', 5: '#2F5D5030' };
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
@@ -73,7 +75,7 @@ function MoodCalendar({ userId, month, year }) {
   return (
     <div className="bg-brand-surface rounded-2xl shadow-sm p-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-        <p className="font-medium">Mood calendar</p>
+        <p className="font-display text-lg font-semibold">Mood calendar</p>
         <div className="flex items-center gap-3 self-end sm:self-auto">
           <button
             onClick={goToPrevMonth}
@@ -96,7 +98,7 @@ function MoodCalendar({ userId, month, year }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-7 gap-1.5 text-center text-xs uppercase text-brand-ink/40 mb-2">
+      <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-medium text-brand-ink/40 mb-2">
         {WEEKDAYS.map((d, i) => <div key={i}>{d}</div>)}
       </div>
 
@@ -113,10 +115,10 @@ function MoodCalendar({ userId, month, year }) {
           const clickable = isLogged;
 
           let content;
+          // Compact fixed-height cells (not squares), tinted by the day's mood level.
           let cellStyle = {
-            minWidth: '44px',
-            minHeight: '44px',
-            borderRadius: '8px',
+            borderRadius: '10px',
+            ...(isLogged && !isToday ? { backgroundColor: LEVEL_TINT[dayEntry.mood_level] || '#1C24200D' } : {}),
           };
 
           if (isToday) {
@@ -157,9 +159,10 @@ function MoodCalendar({ userId, month, year }) {
             <Wrapper
               key={day}
               onClick={clickable ? () => setSelectedDate(dateStr) : undefined}
-              className={`aspect-square flex flex-col items-center justify-center gap-0.5 ${
-                !isToday ? 'bg-brand-ink/5' : ''
-              } ${isFuture ? 'opacity-40' : ''} ${clickable ? 'cursor-pointer hover:opacity-80' : ''}`}
+              title={isLogged ? `${labelForEntry(dayEntry)}: tap to see the day` : undefined}
+              className={`h-11 sm:h-12 flex flex-col items-center justify-center gap-0 transition-all ${
+                !isToday && !isLogged ? 'bg-brand-ink/5' : ''
+              } ${isFuture ? 'opacity-40' : ''} ${clickable ? 'cursor-pointer hover:ring-2 hover:ring-brand-primary/40 hover:-translate-y-px' : ''}`}
               style={cellStyle}
             >
               {content}

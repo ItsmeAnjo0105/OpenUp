@@ -22,7 +22,7 @@ export const ROLE_SECTION = {
       'Your mood check-ins, voice journals, assessments, inquiries and counseling records are confidential.',
       'Your psychologist sees only what is needed to support you: your sessions, the inquiries you send them, and what you choose to share.',
       'Your barangay receives community-level totals (for example, how many residents are doing okay). Your journal entries, chats and personal concerns are never shown to them.',
-      'Your name is never shown publicly. Community posts show only what you choose to write.',
+      'Your name is never shown publicly. Your testimonials and comments appear as "Anonymous Resident" to other residents.',
     ],
   },
   psychologist: {

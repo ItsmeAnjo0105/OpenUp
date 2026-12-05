@@ -2,15 +2,14 @@ import { useEffect, useState } from 'react';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
 import ConfirmDialog from './ConfirmDialog';
-import { formatHour12 } from '../utils/time';
+import { formatHour12, timeToMinutes, SESSION_MINUTES } from '../utils/time';
+import TimePicker from './TimePicker';
 
 const MONTH_LABELS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 const DAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-const HOURS = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}:00`);
-
 function pad(n) {
   return String(n).padStart(2, '0');
 }
@@ -247,40 +246,44 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
               )}
             </div>
 
-            <form onSubmit={(e) => {
-            e.preventDefault();
-            confirmAction({
-              title: 'Set Custom Hours for This Date',
-              message: 'Residents will only be able to book the hours you set for this date, instead of your weekly schedule.',
-              question: 'Are you sure you want to set custom hours for this date?',
-              cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Hours', tone: 'neutral',
-              onConfirm: () => addOverrideWindow({ preventDefault() {} }),
-            });
-          }} className="flex flex-wrap items-end gap-2 mb-4">
-              <div>
-                <label className="text-xs text-brand-ink/50 block mb-1">From</label>
-                <select
-                  value={form.start_time}
-                  onChange={(e) => setForm({ ...form, start_time: e.target.value })}
-                  className="border border-brand-ink/15 rounded-lg px-2 py-1.5 text-sm"
+            {(() => {
+              const s0 = timeToMinutes(form.start_time);
+              const e0 = timeToMinutes(form.end_time);
+              const tooShort = e0 - s0 < SESSION_MINUTES;
+              const overlap = modalInfo.status === 'custom' && modalInfo.windows.find((w) => s0 < timeToMinutes(w.end_time) && timeToMinutes(w.start_time) < e0);
+              const problem = tooShort
+                ? (e0 <= s0 ? 'The end time must be after the start time.' : 'Leave at least 1 hour, sessions are 1 hour long.')
+                : overlap ? `This overlaps ${formatHour12(overlap.start_time)} – ${formatHour12(overlap.end_time)} already set for this date.` : '';
+              return (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (problem) return;
+                    confirmAction({
+                      title: 'Set Custom Hours for This Date',
+                      message: modalInfo.status === 'default'
+                        ? 'Residents will only be able to book the hours you set for this date. Your weekly default hours will not apply on this date.'
+                        : 'Residents will only be able to book the hours you set for this date, instead of your weekly schedule.',
+                      details: [{ label: 'Hours', value: `${formatHour12(form.start_time)} – ${formatHour12(form.end_time)}` }],
+                      question: 'Are you sure you want to set custom hours for this date?',
+                      cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Hours', tone: 'neutral',
+                      onConfirm: () => addOverrideWindow({ preventDefault() {} }),
+                    });
+                  }}
+                  className="rounded-xl border border-brand-ink/10 p-4 mb-4"
                 >
-                  {HOURS.map((h) => <option key={h} value={h}>{formatHour12(h)}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs text-brand-ink/50 block mb-1">To</label>
-                <select
-                  value={form.end_time}
-                  onChange={(e) => setForm({ ...form, end_time: e.target.value })}
-                  className="border border-brand-ink/15 rounded-lg px-2 py-1.5 text-sm"
-                >
-                  {HOURS.map((h) => <option key={h} value={h}>{formatHour12(h)}</option>)}
-                </select>
-              </div>
-              <button type="submit" className="text-sm font-medium px-4 py-2 rounded-full bg-brand-primary text-white">
-                Add hours
-              </button>
-            </form>
+                  <p className="text-sm font-semibold mb-3">Add hours</p>
+                  <div className="flex flex-wrap gap-x-5 gap-y-3">
+                    <TimePicker label="From" value={form.start_time} onChange={(v) => setForm((f) => ({ ...f, start_time: v }))} />
+                    <TimePicker label="To" value={form.end_time} onChange={(v) => setForm((f) => ({ ...f, end_time: v }))} />
+                  </div>
+                  {problem && <p className="text-xs text-red-600 mt-3">{problem}</p>}
+                  <button type="submit" disabled={Boolean(problem)} className="mt-4 w-full text-sm font-semibold px-4 py-2.5 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark disabled:opacity-40">
+                    Add {formatHour12(form.start_time)} – {formatHour12(form.end_time)}
+                  </button>
+                </form>
+              );
+            })()}
 
             <div className="flex flex-wrap gap-2 pt-3 border-t border-brand-ink/10">
               <button

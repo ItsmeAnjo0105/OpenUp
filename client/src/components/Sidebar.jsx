@@ -15,7 +15,7 @@ const modules = [
   { label: 'Mood Tracker', path: '/mood-tracker', icon: '📈', color: 'bg-teal-400/20', enabled: true },
   { label: 'Mental Health Assessment', path: '/assessment', icon: '📝', color: 'bg-amber-400/20', enabled: true },
   { label: 'Voice Journal', path: '/voice-journal', icon: '🎙️', color: 'bg-purple-400/20', enabled: true },
-  { label: 'Community', path: '/community', icon: '🌱', color: 'bg-lime-400/20', enabled: true },
+  { label: 'Testimonials', path: '/community', icon: '🌱', color: 'bg-lime-400/20', enabled: true },
   { label: 'Resources', path: '/resources', icon: '📚', color: 'bg-cyan-400/20', enabled: true },
   { label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-yellow-400/20', enabled: true },
   { label: 'Profile', path: '/profile', icon: '👤', color: 'bg-fuchsia-400/20', enabled: true },
@@ -116,7 +116,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
 
       <nav className="relative flex-1 px-3 space-y-0.5 min-h-0 overflow-y-auto sidebar-scroll">
         {modules.map((m) => {
-          const isActive = location.pathname === m.path;
+          const isActive = location.pathname === m.path || (m.path === '/resources' && location.pathname.startsWith('/resources/'));
 
           return (
             <Link

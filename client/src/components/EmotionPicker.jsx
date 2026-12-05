@@ -1,12 +1,23 @@
+import { useState } from 'react';
+import { IconChevronDown } from '@tabler/icons-react';
 import { EMOTIONS } from '../utils/emotions';
 import { confirmAction } from '../utils/confirm';
 
-// A wrapped grid of emotion pills. `variant` controls color: "dark" for use on
-// a brand-primary card background, "light" for use on a plain surface.
-function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark' }) {
+// The everyday feelings shown first; the rest open with "More feelings".
+const COMMON = ['Calm', 'Happy', 'Good', 'Okay', 'Tired', 'Anxious', 'Down', 'Sad'];
+
+// Emotion pills. `variant`: "dark" on a brand-primary card, "light" on a plain
+// surface. `compact` shows the common feelings first (shorter page); the
+// resident's current pick is always visible even if it's not a common one.
+function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark', compact = false }) {
+  const [expanded, setExpanded] = useState(false);
+  const showAll = !compact || expanded;
+  const list = showAll ? EMOTIONS : EMOTIONS.filter((e) => COMMON.includes(e.label) || e.label === selectedLabel);
+  const hiddenCount = EMOTIONS.length - list.length;
+
   return (
     <div className="flex flex-wrap gap-2">
-      {EMOTIONS.map((e) => {
+      {list.map((e) => {
         const isSelected = selectedLabel === e.label;
         const base = 'flex items-center gap-2 pl-1.5 pr-4 py-1.5 rounded-full text-sm font-medium transition-colors disabled:opacity-60';
         const dark = isSelected
@@ -21,6 +32,7 @@ function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark' }) {
             key={e.label}
             type="button"
             disabled={disabled}
+            aria-pressed={isSelected}
             onClick={() => confirmAction({
               title: 'Save Mood Check-in',
               message: `You're checking in as feeling "${e.label}" ${e.emoji} for today. You can change it later today if you need to.`,
@@ -45,6 +57,21 @@ function EmotionPicker({ selectedLabel, onPick, disabled, variant = 'dark' }) {
           </button>
         );
       })}
+      {compact && (
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
+          className={`flex items-center gap-1 px-4 py-1.5 rounded-full text-sm font-medium border border-dashed transition-colors ${
+            variant === 'dark'
+              ? 'border-white/40 text-white/85 hover:bg-white/15 hover:border-white/70'
+              : 'border-brand-ink/25 text-brand-ink/65 hover:bg-brand-primary/10 hover:border-brand-primary/50 hover:text-brand-primary'
+          }`}
+        >
+          {expanded ? 'Fewer feelings' : `More feelings (${hiddenCount})`}
+          <IconChevronDown size={15} className={`transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        </button>
+      )}
     </div>
   );
 }

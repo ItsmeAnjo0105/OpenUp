@@ -14,7 +14,8 @@ function CallNotificationBanner() {
     if (!token) return;
 
     const socket = io(API_URL);
-    socket.emit('join-user-channel', { token });
+    // On every (re)connect, so call alerts and online presence survive a network blip.
+    socket.on('connect', () => socket.emit('join-user-channel', { token }));
     socket.on('call-started', ({ booking_id, psychologist_name }) => {
       setIncomingCall({ booking_id, psychologist_name });
     });

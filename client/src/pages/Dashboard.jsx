@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { BarChart, Bar, XAxis, ResponsiveContainer } from 'recharts';
 import Layout from '../components/Layout';
 import { deriveStatus, STATUS_META } from '../utils/appointmentStatus';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmotionPicker from '../components/EmotionPicker';
 import MoodGate from '../components/MoodGate';
 import HotlinesCard from '../components/HotlinesCard';
+import WeeklyMoodChart from '../components/WeeklyMoodChart';
+import { IconArrowRight, IconCalendarEvent } from '@tabler/icons-react';
 import { API_URL } from '../config';
 
 function Dashboard() {
@@ -75,6 +76,7 @@ function Dashboard() {
   const [reschedulingId, setReschedulingId] = useState(null);
   const [rescheduleValue, setRescheduleValue] = useState('');
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const [sessionTab, setSessionTab] = useState('upcoming');
 
   const handleCancelBooking = async (bookingId) => {
     setBookingActionError('');
@@ -153,20 +155,19 @@ function Dashboard() {
   const todayEntry = moodEntries.find((e) => e.entry_date === today);
   const showMoodGate = moodLoaded && !todayEntry && !moodGateDismissed;
 
-  const last7 = [...Array(7)].map((_, i) => {
-    const d = new Date();
-    d.setDate(d.getDate() - (6 - i));
-    const dateStr = d.toISOString().split('T')[0];
-    const entry = moodEntries.find((e) => e.entry_date === dateStr);
-    return {
-      day: d.toLocaleDateString('en-US', { weekday: 'narrow' }),
-      mood: entry ? entry.mood_level : 0,
-    };
-  });
-
-  const nextSession = bookings
-    .filter((b) => new Date(b.schedule) >= new Date())
-    .sort((a, b) => new Date(a.schedule) - new Date(b.schedule))[0];
+  // Upcoming = still-active bookings in the future; everything else is history.
+  const ENDED = ['cancelled', 'declined', 'reschedule_rejected', 'completed'];
+  const now = new Date();
+  const upcoming = bookings
+    .filter((b) => !ENDED.includes(deriveStatus(b)) && new Date(b.schedule) >= now)
+    .sort((a, b) => new Date(a.schedule) - new Date(b.schedule));
+  const past = bookings
+    .filter((b) => !upcoming.includes(b))
+    .sort((a, b) => new Date(b.schedule) - new Date(a.schedule));
+  // The green "Join" card: the next confirmed (paid) session only, never a cancelled one.
+  const nextSession = upcoming.find((b) => deriveStatus(b) === 'confirmed_paid');
+  const shownUpcoming = upcoming.filter((b) => b !== nextSession);
+  const sessionList = sessionTab === 'upcoming' ? shownUpcoming : past;
 
   return (
     <Layout>
@@ -184,6 +185,7 @@ function Dashboard() {
             onPick={handleLogMood}
             disabled={savingMood}
             variant="dark"
+            compact
           />
         </div>
 
@@ -254,25 +256,46 @@ function Dashboard() {
 
         {bookings.length > 0 && (
           <div className="bg-brand-surface rounded-2xl shadow-sm p-6">
-            <p className="font-medium mb-4">Your bookings</p>
+            <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+              <p className="font-display text-lg font-semibold flex items-center gap-2"><IconCalendarEvent size={20} className="text-brand-primary" /> Your sessions</p>
+              <div className="inline-flex rounded-full bg-brand-bg p-1" role="tablist">
+                {[['upcoming', 'Upcoming', shownUpcoming.length], ['past', 'Past', past.length]].map(([k, l, n]) => (
+                  <button key={k} type="button" role="tab" aria-selected={sessionTab === k} onClick={() => setSessionTab(k)}
+                    className={`text-xs font-medium px-3.5 py-1.5 rounded-full transition-colors ${sessionTab === k ? 'bg-white shadow-sm text-brand-ink' : 'text-brand-ink/55 hover:text-brand-ink'}`}>
+                    {l} <span className="text-brand-ink/40">{n}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
             {bookingActionError && <p className="text-sm text-red-600 mb-3">{bookingActionError}</p>}
-            <div className="space-y-3">
-              {bookings.map((b) => {
+            {sessionList.length === 0 ? (
+              <p className="text-sm text-brand-ink/55 py-3">
+                {sessionTab === 'upcoming' ? (nextSession ? 'No other upcoming sessions.' : 'No upcoming sessions.') : 'No past sessions yet.'}
+                {sessionTab === 'upcoming' && <> <Link to="/booking" className="font-medium text-brand-primary hover:underline">Book a session</Link></>}
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+              {sessionList.slice(0, 3).map((b) => {
                 const payment = b.Payment?.[0];
                 const isPaid = payment?.status === 'paid';
                 const canManage = b.status === 'pending' || b.status === 'confirmed';
                 return (
-                  <div key={b.booking_id} className="border border-brand-ink/10 rounded-xl p-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm font-semibold">
-                          {b.Psychologist?.User?.name || `Psychologist #${b.psychologist_id}`}
-                        </p>
-                        <p className="text-xs text-brand-ink/60 mt-1">
-                          {new Date(b.schedule).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })}
-                          {' · '}
-                          <span>{STATUS_META[deriveStatus(b)]?.label || b.status}</span>
-                        </p>
+                  <div key={b.booking_id} className="border border-brand-ink/10 rounded-xl p-3 hover:border-brand-primary/25 transition-colors">
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-12 h-12 rounded-xl bg-brand-primary/10 text-brand-primary flex flex-col items-center justify-center shrink-0 leading-none">
+                          <span className="text-[10px] font-semibold uppercase">{new Date(b.schedule).toLocaleDateString('en-PH', { month: 'short' })}</span>
+                          <span className="text-lg font-semibold">{new Date(b.schedule).getDate()}</span>
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold truncate">
+                            {b.Psychologist?.User?.name || `Psychologist #${b.psychologist_id}`}
+                          </p>
+                          <p className="text-xs text-brand-ink/60 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            <span>{new Date(b.schedule).toLocaleString('en-PH', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}{sessionTab === 'past' ? `, ${new Date(b.schedule).getFullYear()}` : ''}</span>
+                            <span className="inline-flex items-center gap-1"><span className={`w-1.5 h-1.5 rounded-full ${STATUS_META[deriveStatus(b)]?.dot || 'bg-slate-400'}`} />{STATUS_META[deriveStatus(b)]?.label || b.status}</span>
+                          </p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-2">
                         {payment && payment.status === 'pending' && ['awaiting_payment', 'reschedule_accepted', 'confirmed'].includes(b.status) && (
@@ -295,14 +318,14 @@ function Dashboard() {
                                 setReschedulingId(reschedulingId === b.booking_id ? null : b.booking_id);
                                 setRescheduleValue('');
                               }}
-                              className="text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20"
+                              className="text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 hover:bg-brand-primary/5 hover:border-brand-primary/40 transition-colors"
                             >
                               Reschedule
                             </button>
                             {!isPaid && (
                               <button
                                 onClick={() => confirmCancelBooking(b.booking_id)}
-                                className="text-xs font-medium px-3 py-1.5 rounded-full border border-red-300 text-red-600"
+                                className="text-xs font-medium px-3 py-1.5 rounded-full border border-red-300 text-red-600 hover:bg-red-50 transition-colors"
                               >
                                 Cancel
                               </button>
@@ -337,19 +360,15 @@ function Dashboard() {
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
+            <Link to="/appointments" className="mt-4 flex items-center justify-center gap-1.5 text-sm font-medium text-brand-primary rounded-full py-2 hover:bg-brand-primary/5 transition-colors">
+              {sessionList.length > 3 ? `View all ${sessionList.length} ${sessionTab} sessions` : 'Open My Appointments'} <IconArrowRight size={15} />
+            </Link>
           </div>
         )}
 
-        <div className="bg-brand-surface rounded-2xl shadow-sm p-6">
-          <p className="font-medium mb-4">Your mood this week</p>
-          <ResponsiveContainer width="100%" height={140}>
-            <BarChart data={last7}>
-              <XAxis dataKey="day" axisLine={false} tickLine={false} fontSize={12} />
-              <Bar dataKey="mood" fill="#2F5D50" radius={[6, 6, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        <WeeklyMoodChart entries={moodEntries} />
         </div>
 
         <HotlinesCard barangayName={barangayName} emergencyContacts={emergencyContacts} />

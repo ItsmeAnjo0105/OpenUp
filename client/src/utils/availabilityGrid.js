@@ -15,9 +15,12 @@ export function availableHoursForDate(dateStr, weeklyWindows, dateOverridesByDat
   }
   const hours = new Set();
   windows.forEach((w) => {
-    const startH = Number(w.start_time.split(':')[0]);
-    const endH = Number(w.end_time.split(':')[0]);
-    for (let h = startH; h < endH; h++) hours.add(h);
+    // Any hour row the window touches is shaded (a 1:30-5:00 window shades 1 PM-4 PM).
+    const [sh, sm] = w.start_time.split(':').map(Number);
+    const [eh, em] = w.end_time.split(':').map(Number);
+    const startMin = sh * 60 + sm;
+    const endMin = eh * 60 + em;
+    for (let h = Math.floor(startMin / 60); h * 60 < endMin; h++) hours.add(h);
   });
   return hours;
 }

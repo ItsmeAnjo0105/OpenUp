@@ -21,7 +21,8 @@ function PsychologistNotes() {
     <PsychologistLayout>
       <h1 className="font-display text-2xl font-semibold mb-1">Notes</h1>
       <p className="text-brand-ink/60 text-sm mb-8">
-        Private session notes across your clients -- only you can see these.
+        Session summaries you've written in the session room. Your client can read the summary for their own session.
+        For notes only you can see, use Private progress notes in each client's profile (My Clients).
       </p>
 
       {error && <p className="text-sm text-red-600 mb-4">{error}</p>}

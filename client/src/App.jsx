@@ -61,6 +61,9 @@ import Messages from './pages/Messages';
 import PaymentResult from './pages/PaymentResult';
 import Profile from './pages/Profile';
 import Resources from './pages/Resources';
+import ResourceCategory from './pages/ResourceCategory';
+import ResourceReader from './pages/ResourceReader';
+import PsychologistResources from './pages/PsychologistResources';
 import Community from './pages/Community';
 import Notifications from './pages/Notifications';
 
@@ -97,6 +100,7 @@ function App() {
       <Route path="/psychologist/clients/:residentId" element={<PsychologistClientDetail />} />
       <Route path="/psychologist/group-sessions" element={<PsychologistGroupSessions />} />
       <Route path="/psychologist/notes" element={<PsychologistNotes />} />
+      <Route path="/psychologist/resources" element={<PsychologistResources />} />
       <Route path="/psychologist/schedule" element={<PsychologistSchedule />} />
       <Route path="/psychologist/reports" element={<PsychologistReports />} />
       <Route path="/psychologist/profile" element={<PsychologistProfile />} />
@@ -133,6 +137,8 @@ function App() {
       <Route path="/payment/result" element={<PaymentResult />} />
       <Route path="/profile" element={<Profile />} />
       <Route path="/resources" element={<Resources />} />
+      <Route path="/resources/c/:slug" element={<ResourceCategory />} />
+      <Route path="/resources/r/:key" element={<ResourceReader />} />
       <Route path="/community" element={<Community />} />
       <Route path="/notifications" element={<Notifications />} />
       </Routes>

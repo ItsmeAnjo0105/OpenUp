@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   IconCreditCard, IconPlus, IconShieldCheck, IconEdit, IconTrash, IconHourglass, IconCalendarEvent,
   IconClockOff, IconBan, IconAlertTriangle, IconSearch, IconCircleCheck, IconX,
@@ -44,13 +45,21 @@ function AdminSubscriptions() {
   const [requests, setRequests] = useState([]);
   const [requestsError, setRequestsError] = useState('');
   const [issuances, setIssuances] = useState([]);
-  const [requestFilter, setRequestFilter] = useState('pending');
+  // ?requests=pending|all|upcoming|... opens the requests list pre-filtered (dashboard links)
+  const [params] = useSearchParams();
+  const [requestFilter, setRequestFilter] = useState(() => params.get('requests') || 'pending');
   const [requestSearch, setRequestSearch] = useState('');
   const [requestSort, setRequestSort] = useState('newest');
   const [barangayFilter, setBarangayFilter] = useState('all');
   const [review, setReview] = useState(null); // { id, action }
   const [toast, setToast] = useState(null);
   const requestsRef = useRef(null);
+  const wantsRequests = !!params.get('requests');
+  useEffect(() => {
+    if (!wantsRequests) return undefined;
+    const t = setTimeout(() => requestsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 600);
+    return () => clearTimeout(t);
+  }, [wantsRequests]);
   const barangaysRef = useRef(null);
 
   const load = () => {

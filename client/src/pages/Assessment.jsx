@@ -67,8 +67,9 @@ const BAND_COPY = {
   },
   moderate: {
     label: 'Some strain showing',
-    explanation: "There's some noticeable strain here — worth keeping an eye on.",
-    primaryAction: { label: 'Book a counseling session', to: '/booking' },
+    explanation: "There's some noticeable strain here — worth keeping an eye on. Small self-care steps can help, and support is here if it keeps building up.",
+    primaryAction: { label: 'Get self-care ideas', to: '/voice-journal' },
+    secondaryAction: { label: 'Talk it through with the AI Companion', to: '/crisis-companion' },
   },
   elevated: {
     label: "Carrying a lot right now",

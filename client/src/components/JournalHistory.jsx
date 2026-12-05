@@ -98,19 +98,6 @@ function JournalHistory({ entries, onRefresh }) {
     }
   };
 
-  const toggleRecommendation = async (index, completed) => {
-    try {
-      const res = await fetch(`${API_URL}/voice-journal/${selectedEntry.journal_id}/recommendations/${index}`, {
-        method: 'PATCH',
-        headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ completed }),
-      });
-      if (res.ok) onRefresh();
-    } catch {
-      // leave it as-is, the user can try again
-    }
-  };
-
   const deleteEntry = (entry) => {
     setConfirmDialog({
       title: 'Delete Journal Entry',
@@ -325,7 +312,7 @@ function JournalHistory({ entries, onRefresh }) {
                   </div>
                 )}
 
-                <JournalAnalysis entry={selectedEntry} onToggleRecommendation={toggleRecommendation} />
+                <JournalAnalysis entry={selectedEntry} onEntryUpdate={() => onRefresh()} />
 
                 <div className="flex gap-2 mt-5">
                   <button

@@ -4,6 +4,7 @@ import RegisterFlow from '../components/auth/RegisterFlow';
 import LoginForm from '../components/auth/LoginForm';
 import heroPsychologist from '../assets/hero-psychologist.png';
 import lguLogo from '../assets/lgu-logo.png';
+import heroPhone from '../assets/hero-phone.webp';
 import { dashboardPathForRole } from '../config';
 
 // Small inline line-icon helper -- no icon library per the landing page spec.
@@ -47,21 +48,73 @@ function SvgIcon({ name, className }) {
   return <Icon className={className}>{ICONS[name]}</Icon>;
 }
 
-// A real, verified-live 3D illustration from Microsoft's open-source (MIT
-// licensed) Fluent Emoji set -- not hand-drawn, not an inline SVG, and not a
-// guessed URL: every `path` used below was checked with a live HTTP request
-// against this CDN before being wired in here.
-const EMOJI_3D_BASE = 'https://cdn.jsdelivr.net/gh/microsoft/fluentui-emoji@main/assets';
-function Emoji3D({ path, className = '', rotate }) {
-  const src = `${EMOJI_3D_BASE}/${path.split('/').map(encodeURIComponent).join('/')}`;
+// The hero phone: a real photo of a hand holding a phone (src/assets/hero-phone.webp).
+// Its screen is a transparent cut-out, so the OpenUp screen is drawn *behind* the
+// photo and shows through the glass. Screen bounds were measured from the image's
+// transparent pixels (x 109-289, y 108-474 of 622x700). The screen's content is
+// laid out once (294px wide) and scaled with the phone, so it fits any size.
+function HeroPhone({ width = 500 }) {
   return (
-    <img
-      src={src}
-      alt=""
-      draggable="false"
-      className={className}
-      style={rotate ? { '--pop-rotate': rotate } : undefined}
-    />
+    <div className="relative" style={{ width }}>
+      <div
+        className="absolute overflow-hidden bg-[#F3F6F4]"
+        style={{ left: '17.3%', top: '15.3%', width: '29.4%', height: '52.6%', borderRadius: '13% / 6.5%' }}
+      >
+        <div className="origin-top-left flex flex-col h-[200%] w-[200%] px-5 pt-8 pb-4" style={{ transform: `scale(${width / 1000})` }}>
+          <div className="flex items-center justify-between text-[15px] font-semibold text-slate-800">
+            <span>9:41</span>
+            <span className="flex items-end gap-[3px]">{[6, 9, 12, 15].map((h) => <span key={h} className="w-[4px] rounded-sm bg-slate-800" style={{ height: h }} />)}</span>
+          </div>
+          <div className="flex items-center gap-2 mt-5">
+            <span className="w-7 h-7 rounded-full bg-gradient-to-br from-emerald-300 to-teal-600" />
+            <span className="font-display text-[17px] font-semibold text-teal-900">OpenUp</span>
+          </div>
+          <p className="font-display text-[27px] font-semibold text-slate-900 mt-4 leading-tight">Hi, Anna</p>
+          <p className="text-[15px] text-slate-500">How are you today?</p>
+          <div className="grid grid-cols-2 gap-2.5 mt-4">
+            {[['😌', 'Calm', true], ['🙂', 'Good'], ['😐', 'Okay'], ['😔', 'Down']].map(([em, label, on]) => (
+              <span key={label} className={`flex items-center gap-2 rounded-full px-3 py-2.5 text-[15px] font-semibold ${on ? 'bg-teal-700 text-white' : 'bg-white text-slate-700 shadow-sm'}`}>
+                <span className="text-[18px] leading-none">{em}</span>{label}
+              </span>
+            ))}
+          </div>
+          <div className="mt-4 rounded-[18px] bg-white shadow-sm p-4">
+            <p className="text-[13px] font-semibold text-slate-500">This week</p>
+            <div className="flex items-end justify-between h-[74px] mt-2">
+              {[[2, 45], [3, 60], [4, 72], [3, 58], [4, 76], [5, 92], [5, 84]].map(([lvl, h], i) => (
+                <span key={i} className="w-[22px] rounded-t-md" style={{ height: `${h}%`, background: { 2: '#DE9455', 3: '#AEB5B0', 4: '#6FAE8E', 5: '#2F5D50' }[lvl] }} />
+              ))}
+            </div>
+            <div className="flex justify-between text-[11px] text-slate-400 mt-1.5">
+              {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => <span key={i} className="w-[22px] text-center">{d}</span>)}
+            </div>
+          </div>
+          <div className="mt-3 rounded-[18px] bg-teal-800 p-4 flex items-center justify-between">
+            <div>
+              <p className="text-[14px] font-semibold text-white">Counseling session</p>
+              <p className="text-[12.5px] text-teal-100/80">Tomorrow · 2:00 PM</p>
+            </div>
+            <span className="rounded-full bg-white text-teal-800 text-[13px] font-semibold px-3.5 py-1.5">Join</span>
+          </div>
+          <div className="mt-auto flex justify-around pt-3">
+            {[0, 1, 2, 3].map((i) => <span key={i} className={`w-6 h-6 rounded-lg ${i === 0 ? 'bg-teal-700' : 'bg-slate-300/70'}`} />)}
+          </div>
+        </div>
+      </div>
+      <img
+        src={heroPhone}
+        alt=""
+        draggable="false"
+        className="relative w-full h-auto select-none pointer-events-none"
+        style={{
+          filter: 'drop-shadow(0 30px 40px rgba(15, 60, 50, 0.18))',
+          WebkitMaskImage: 'linear-gradient(to bottom, #000 70%, transparent 96%), linear-gradient(to left, transparent 0%, #000 16%)',
+          maskImage: 'linear-gradient(to bottom, #000 70%, transparent 96%), linear-gradient(to left, transparent 0%, #000 16%)',
+          WebkitMaskComposite: 'source-in',
+          maskComposite: 'intersect',
+        }}
+      />
+    </div>
   );
 }
 
@@ -504,87 +557,105 @@ function Landing() {
               </div>
             )}
 
-            {/* 3D hero stage -- every floating piece below is a bob-animation
-                wrapper (.lp-float-*) around a hover-pop wrapper (.lp-pop), so
-                the idle float and the hover lift/zoom/tilt/glow never fight
-                over the same transform. The brain/heart/faces/star/seedling
-                illustrations are real assets from Microsoft's open-source
-                Fluent Emoji 3D set (MIT licensed), verified live before use.
-                The psychologist figure is the illustration provided directly
-                for this hero (src/assets/hero-psychologist.png). */}
-            <div className="lp-hero-wrap relative h-[480px] hidden lg:block" aria-hidden="true">
-              <div className="lp-hero-rig relative w-full h-full" style={{ transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)` }}>
-                {/* back plate */}
-                <div
-                  className="absolute inset-10 rounded-[32px] bg-gradient-to-br from-teal-50 to-teal-100"
-                  style={{ transform: 'translateZ(-90px)' }}
-                />
-
-                {/* floating heart badge, top-left */}
-                <div className="lp-float-e absolute left-8 top-0 w-12 h-12" style={{ transform: 'translateZ(150px)' }}>
-                  <div className="lp-pop w-full h-full rounded-full bg-white shadow-lg flex items-center justify-center" style={{ '--pop-rotate': '-8deg' }}>
-                    <Emoji3D path="Red heart/3D/red_heart_3d.png" className="w-7 h-7" />
-                  </div>
+            {/* Phone/tablet version of the hero stage: same phone and cards, sized
+                to stay readable on small screens (the desktop stage is below). */}
+            {!authMode && (
+              <div className="lg:hidden relative mx-auto w-full max-w-[380px] sm:max-w-[580px] h-[372px] sm:h-[478px] -mt-2" aria-hidden="true">
+                <div className="absolute left-1/2 top-0 -translate-x-[46%]">
+                  <div className="sm:hidden"><HeroPhone width={320} /></div>
+                  <div className="hidden sm:block"><HeroPhone width={420} /></div>
                 </div>
-
-                {/* beaming face, upper-left */}
-                <div className="lp-float-a absolute left-0 top-20 w-16 h-16" style={{ transform: 'translateZ(130px)' }}>
-                  <Emoji3D path="Beaming face with smiling eyes/3D/beaming_face_with_smiling_eyes_3d.png" className="lp-pop w-full h-full drop-shadow-xl" rotate="-6deg" />
-                </div>
-
-                {/* mood tracker card */}
-                <div className="lp-float-a absolute left-20 top-6 w-52" style={{ transform: 'translateZ(20px)' }}>
-                  <div className="lp-pop bg-white rounded-2xl shadow-xl p-4" style={{ '--pop-rotate': '-2deg' }}>
-                    <p className="text-xs font-semibold text-slate-500 mb-2">This week’s mood</p>
-                    <div className="flex items-end gap-1.5 h-16">
-                      {[40, 65, 50, 80, 55, 90, 70].map((h, i) => (
-                        <span key={i} className="flex-1 rounded-full bg-teal-600/80" style={{ height: `${h}%` }} />
-                      ))}
+                <div className="lp-float-a absolute -left-1 sm:left-6 top-6 sm:top-12 w-[150px] sm:w-[190px]">
+                  <div className="bg-white rounded-xl shadow-lg p-2 flex items-center gap-2">
+                    <img src={lguLogo} alt="" draggable="false" className="w-8 h-8 rounded-full shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-tight">Barangay Partner</p>
+                      <p className="text-[9.5px] sm:text-[11px] text-slate-500 leading-tight">Backed by your LGU</p>
                     </div>
                   </div>
                 </div>
-
-                {/* brain illustration, top-right */}
-                <div className="lp-float-c absolute right-2 top-0 w-16 h-16" style={{ transform: 'translateZ(145px)' }}>
-                  <Emoji3D path="Brain/3D/brain_3d.png" className="lp-pop w-full h-full drop-shadow-xl" rotate="7deg" />
-                </div>
-
-                {/* licensed psychologist card, with the provided character
-                    illustration above it (already carries its own chat-bubble
-                    and heart accents, so no separate speech-bubble icon here) */}
-                <div className="lp-float-e absolute right-2 top-8 w-56 flex flex-col items-center" style={{ transform: 'translateZ(90px)' }}>
-                  <img
-                    src={heroPsychologist}
-                    alt="Licensed psychologist"
-                    draggable="false"
-                    className="lp-pop w-full h-auto -mb-5 drop-shadow-xl"
-                    style={{ '--pop-rotate': '2deg' }}
-                  />
-                  <div className="lp-pop relative z-10 w-40 bg-white rounded-2xl shadow-xl p-3" style={{ '--pop-rotate': '2deg' }}>
-                    <div className="flex items-center gap-2">
-                      <span className="w-3 h-3 rounded-full bg-green-400 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-700 leading-tight">Licensed Psychologist</p>
-                        <p className="text-[10px] text-slate-500 leading-tight">Available for your support</p>
-                      </div>
+                <div className="lp-float-e absolute -right-1 sm:right-4 top-28 sm:top-36 w-[160px] sm:w-[200px]">
+                  <div className="bg-white rounded-xl shadow-lg p-2 flex items-center gap-2">
+                    <span className="relative w-8 h-8 shrink-0">
+                      <img src={heroPsychologist} alt="" draggable="false" className="w-8 h-8 rounded-full object-cover bg-teal-50" style={{ objectPosition: '50% 12%' }} />
+                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-green-400 border-2 border-white" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-tight">Licensed Psychologist</p>
+                      <p className="text-[9.5px] sm:text-[11px] text-slate-500 leading-tight">Available for you</p>
                     </div>
                   </div>
                 </div>
-
-                {/* motivational sticky note -- below the psychologist card,
-                    clear of it instead of sitting on top of its text */}
-                <div className="lp-float-f absolute right-0 top-[235px] w-32" style={{ transform: 'translateZ(170px)' }}>
-                  <div className="lp-pop bg-amber-50 rounded-xl shadow-xl p-3 rotate-2" style={{ '--pop-rotate': '0deg' }}>
-                    <SvgIcon name="heart" className="w-3.5 h-3.5 text-rose-400 mb-1" />
+                <div className="lp-float-b absolute -right-1 sm:right-2 top-[205px] sm:top-[268px] w-[150px] sm:w-[200px]">
+                  <div className="bg-white rounded-xl rounded-bl-sm shadow-lg p-2.5">
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <SvgIcon name="chat" className="w-3.5 h-3.5 text-teal-700" />
+                      <p className="text-[11px] font-semibold text-slate-700">Anonymous Chat</p>
+                    </div>
+                    <p className="text-[9.5px] sm:text-[11px] text-slate-500 leading-snug">You’re not alone. I’m here to listen.</p>
+                  </div>
+                </div>
+                <div className="lp-float-c absolute left-0 sm:left-10 bottom-10 sm:bottom-28 w-[120px] sm:w-[150px]">
+                  <div className="bg-amber-50 rounded-lg shadow-md p-2 -rotate-2">
+                    <SvgIcon name="heart" className="w-3 h-3 text-rose-400 mb-0.5" />
                     <p className="text-[10px] font-semibold text-slate-600 leading-snug">Small steps make big changes.</p>
                   </div>
                 </div>
+              </div>
+            )}
 
-                {/* barangay partner card with the LGU logo -- the open centre of
-                    the stage, below the mood card and above the speech bubble */}
-                <div className="lp-float-b absolute left-[118px] top-[162px] w-48" style={{ transform: 'translateZ(60px)' }}>
+            {/* Hero stage: a real photo of a hand holding a phone sits at the
+                back. Its screen is a transparent cut-out, so the OpenUp check-in
+                screen is drawn *behind* the photo and shows through the glass
+                (the bezel and fingers stay in front, like a real device). A few
+                clean cards float in front. Screen bounds were measured from the
+                image's transparent pixels (x 109-289, y 108-474 of 622x700). */}
+            <div className="lp-hero-wrap relative h-[540px] hidden lg:block" aria-hidden="true">
+              <div className="lp-hero-rig relative w-full h-full" style={{ transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)` }}>
+                {/* soft arch behind the phone */}
+                <div
+                  className="absolute left-[16%] right-[6%] top-14 bottom-0 rounded-t-[220px] bg-gradient-to-b from-teal-100 via-emerald-50 to-transparent"
+                  style={{ transform: 'translateZ(-90px)' }}
+                />
+                <div
+                  className="absolute left-[30%] top-6 w-40 h-40 rounded-full bg-amber-100/70 blur-2xl"
+                  style={{ transform: 'translateZ(-80px)' }}
+                />
+
+                {/* phone in hand + the app screen behind its glass */}
+                <div className="absolute top-0" style={{ left: '50%', marginLeft: '-235px', transform: 'translateZ(0px)' }}>
+                  <HeroPhone width={500} />
+                </div>
+
+                {/* licensed psychologist, top-right */}
+                <div className="lp-float-e absolute right-0 top-10 w-56" style={{ transform: 'translateZ(90px)' }}>
+                  <div className="lp-pop bg-white rounded-2xl shadow-xl p-3 flex items-center gap-3" style={{ '--pop-rotate': '2deg' }}>
+                    <span className="relative w-11 h-11 shrink-0">
+                      <img src={heroPsychologist} alt="" draggable="false" className="w-11 h-11 rounded-full object-cover bg-teal-50" style={{ objectPosition: '50% 12%' }} />
+                      <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-green-400 border-2 border-white" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-700 leading-tight">Licensed Psychologist</p>
+                      <p className="text-[10px] text-slate-500 leading-tight mt-0.5">Available for your support</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* anonymous chat bubble, right */}
+                <div className="lp-float-b absolute right-2 top-[190px] w-52" style={{ transform: 'translateZ(70px)' }}>
+                  <div className="lp-pop bg-white rounded-2xl rounded-bl-md shadow-xl p-3.5" style={{ '--pop-rotate': '3deg' }}>
+                    <div className="flex items-center gap-2 mb-1">
+                      <SvgIcon name="chat" className="w-4 h-4 text-teal-700" />
+                      <p className="text-xs font-semibold text-slate-700">Anonymous Chat</p>
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-snug">You’re not alone in this. I’m here to listen.</p>
+                  </div>
+                </div>
+
+                {/* barangay partner with the LGU logo, top-left beside the phone (never over its screen) */}
+                <div className="lp-float-a absolute -left-8 top-16 w-44" style={{ transform: 'translateZ(60px)' }}>
                   <div className="lp-pop bg-white rounded-2xl shadow-xl p-3 flex items-center gap-3" style={{ '--pop-rotate': '-2deg' }}>
-                    <img src={lguLogo} alt="" draggable="false" className="w-11 h-11 rounded-full shrink-0 shadow-sm" />
+                    <img src={lguLogo} alt="" draggable="false" className="w-10 h-10 rounded-full shrink-0 shadow-sm" />
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-slate-700 leading-tight">Barangay Partner</p>
                       <p className="text-[10px] text-slate-500 leading-tight mt-0.5">Supported by your local government</p>
@@ -592,56 +663,12 @@ function Landing() {
                   </div>
                 </div>
 
-                {/* star accent -- in the open gap between the mood card and
-                    the psychologist card, not on top of either */}
-                <div className="lp-float-c absolute left-[260px] top-[72px] w-9 h-9" style={{ transform: 'translateZ(140px)' }}>
-                  <Emoji3D path="Star/3D/star_3d.png" className="lp-pop w-full h-full drop-shadow-md" rotate="14deg" />
-                </div>
-
-                {/* anonymous chat card */}
-                <div className="lp-float-b absolute left-16 bottom-10 w-48" style={{ transform: 'translateZ(80px)' }}>
-                  <div className="lp-pop bg-white rounded-2xl shadow-xl p-4" style={{ '--pop-rotate': '3deg' }}>
-                    <div className="flex items-center gap-2 mb-1.5">
-                      <SvgIcon name="chat" className="w-4 h-4 text-teal-700" />
-                      <p className="text-xs font-semibold text-slate-700">Anonymous Chat</p>
-                    </div>
-                    <p className="text-[11px] text-slate-500">You’re not alone in this. I’m here to listen.</p>
+                {/* small encouragement note, bottom-left */}
+                <div className="lp-float-c absolute left-4 bottom-20 w-40" style={{ transform: 'translateZ(110px)' }}>
+                  <div className="lp-pop bg-amber-50 rounded-xl shadow-lg p-3 -rotate-2" style={{ '--pop-rotate': '0deg' }}>
+                    <SvgIcon name="heart" className="w-3.5 h-3.5 text-rose-400 mb-1" />
+                    <p className="text-[11px] font-semibold text-slate-600 leading-snug">Small steps make big changes.</p>
                   </div>
-                </div>
-
-                {/* counseling session card */}
-                <div className="lp-float-c absolute right-10 bottom-16 w-52" style={{ transform: 'translateZ(110px)' }}>
-                  <div className="lp-pop bg-white rounded-2xl shadow-xl p-4" style={{ '--pop-rotate': '-3deg' }}>
-                    <div className="flex items-center gap-2 mb-1.5">
-                      <SvgIcon name="calendar" className="w-4 h-4 text-teal-700" />
-                      <p className="text-xs font-semibold text-slate-700">Counseling session</p>
-                    </div>
-                    <p className="text-[11px] text-slate-500">Tomorrow, 2:00 PM</p>
-                  </div>
-                </div>
-
-                {/* speech-bubble accent -- in the gap between the two bottom
-                    cards, above both of them instead of over the chat card */}
-                <div className="lp-float-d absolute left-[270px] top-[255px] w-12 h-12" style={{ transform: 'translateZ(100px)' }}>
-                  <Emoji3D path="Speech balloon/3D/speech_balloon_3d.png" className="lp-pop w-full h-full drop-shadow-lg" rotate="-5deg" />
-                </div>
-
-                {/* brain in a circle -- the open middle-left space, clear of
-                    the chat card below it */}
-                <div className="lp-float-a absolute left-0 top-[225px] w-20 h-20" style={{ transform: 'translateZ(120px)' }}>
-                  <div className="lp-pop w-full h-full rounded-full bg-teal-50 shadow-lg flex items-center justify-center p-3" style={{ '--pop-rotate': '-4deg' }}>
-                    <Emoji3D path="Brain/3D/brain_3d.png" className="w-full h-full" />
-                  </div>
-                </div>
-
-                {/* pensive face, bottom-right-center */}
-                <div className="lp-float-b absolute right-28 bottom-2 w-16 h-16" style={{ transform: 'translateZ(95px)' }}>
-                  <Emoji3D path="Pensive face/3D/pensive_face_3d.png" className="lp-pop w-full h-full drop-shadow-xl" rotate="9deg" />
-                </div>
-
-                {/* seedling, bottom-right corner */}
-                <div className="lp-float-f absolute right-0 bottom-0 w-12 h-12" style={{ transform: 'translateZ(135px)' }}>
-                  <Emoji3D path="Seedling/3D/seedling_3d.png" className="lp-pop w-full h-full drop-shadow-lg" rotate="-10deg" />
                 </div>
               </div>
             </div>

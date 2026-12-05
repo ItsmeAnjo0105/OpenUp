@@ -446,27 +446,10 @@ function VoiceJournal() {
   // just whichever is more current.
   const latestEntry = result || history[0] || null;
 
-  const toggleRecommendation = async (index, completed) => {
-    if (!latestEntry) return;
-    try {
-      const res = await fetch(`${API_URL}/voice-journal/${latestEntry.journal_id}/recommendations/${index}`, {
-        method: 'PATCH',
-        headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ completed }),
-      });
-      if (res.ok) {
-        if (result && result.journal_id === latestEntry.journal_id) {
-          setResult((prev) => {
-            const next = [...prev.recommendations];
-            next[index] = { ...next[index], completed };
-            return { ...prev, recommendations: next };
-          });
-        }
-        loadHistory();
-      }
-    } catch {
-      // leave it as-is, the resident can try again
-    }
+  // The recommendations card saves its own changes; keep the page's copy in step.
+  const updateLatestEntry = (fields) => {
+    if (result && latestEntry && result.journal_id === latestEntry.journal_id) setResult((prev) => ({ ...prev, ...fields }));
+    loadHistory();
   };
 
   if (!user) return null;
@@ -749,7 +732,7 @@ function VoiceJournal() {
             </p>
             <JournalRecommendations
               entry={latestEntry}
-              onToggleRecommendation={latestEntry?.journal_id ? toggleRecommendation : undefined}
+              onEntryUpdate={latestEntry?.journal_id ? updateLatestEntry : undefined}
               emptyHint="Small steps can make a big difference -- your first entry will get its own recommendations here."
             />
           </div>

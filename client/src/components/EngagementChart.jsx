@@ -52,20 +52,36 @@ function ChangeValue({ pct }) {
   );
 }
 
-function ChartTooltip({ active, payload }) {
+function ChartTooltip({ active, payload, format }) {
   if (!active || !payload?.length) return null;
   const p = payload[0].payload;
   return (
     <div className="rounded-xl bg-white shadow-lg border border-brand-ink/10 px-3 py-2 text-xs">
       <p className="text-brand-ink/60">{p.range_label}</p>
-      <p className="mt-0.5 font-semibold text-brand-ink">
-        {p.future ? 'No data yet' : `${p.active_residents} active resident${p.active_residents === 1 ? '' : 's'}`}
-      </p>
+      <p className="mt-0.5 font-semibold text-brand-ink">{p.future ? 'No data yet' : format(p)}</p>
     </div>
   );
 }
 
-function EngagementChart({ barangayName }) {
+// Default: the barangay engagement chart. Other dashboards (e.g. the
+// psychologist's session activity) pass their own `config` with the same shape.
+const lguConfig = (barangayName) => ({
+  endpoint: '/lgu/me/engagement',
+  title: `Barangay ${barangayName} Engagement`,
+  subtitle: SUBTITLE,
+  summaryLabels: SUMMARY_LABELS,
+  valueKey: 'active_residents',
+  seriesName: 'Active residents',
+  tooltip: (p) => `${p.active_residents} active resident${p.active_residents === 1 ? '' : 's'}`,
+  changeHint: 'Unique residents, not check-ins',
+  noCompareHint: 'No check-ins in the earlier period to compare',
+  emptyText: 'No mood check-ins from residents in this period yet.',
+  footnote: (view) => `Each resident counts once per ${view === 'weekly' ? 'week' : 'month'}, however many check-ins they log. The lighter bar is the current ${view === 'weekly' ? 'week' : 'month'}, still in progress.`,
+  errorText: 'Could not load engagement data.',
+});
+
+function EngagementChart({ barangayName, config }) {
+  const cfg = config || lguConfig(barangayName);
   const [view, setView] = useState('weekly');
   const [year, setYear] = useState(null);
   // The response is stored with the request it answers, so a slow reply for
@@ -76,30 +92,31 @@ function EngagementChart({ barangayName }) {
   useEffect(() => {
     let cancelled = false;
     const q = new URLSearchParams({ view, ...(view === 'yearly' && year ? { year: String(year) } : {}) });
-    fetch(`${API_URL}/lgu/me/engagement?${q}`, { headers: authHeader() })
+    fetch(`${API_URL}${cfg.endpoint}?${q}`, { headers: authHeader() })
       .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
       .then(({ ok, d }) => {
         if (cancelled) return;
-        setResult(ok ? { key: requestKey, data: d, error: '' } : { key: requestKey, data: null, error: d.error || 'Could not load engagement data.' });
+        setResult(ok ? { key: requestKey, data: d, error: '' } : { key: requestKey, data: null, error: d.error || cfg.errorText });
       })
       .catch(() => { if (!cancelled) setResult({ key: requestKey, data: null, error: 'Could not reach the server.' }); });
     return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, year, requestKey]);
 
   const loading = result.key !== requestKey;
   const data = result.data; // keep showing the last data while the next loads
   const shownYear = data?.year;
-  const labels = SUMMARY_LABELS[data?.view || view];
+  const labels = cfg.summaryLabels[data?.view || view];
   const series = data?.series || [];
-  const hasAny = series.some((s) => s.active_residents > 0);
+  const hasAny = series.some((s) => s[cfg.valueKey] > 0);
   const lastIndex = series.reduce((idx, s, i) => (s.future ? idx : i), -1);
 
   return (
     <div className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-display text-base font-semibold">Barangay {barangayName} Engagement</h2>
-          <p className="text-xs text-brand-ink/50 mt-0.5">{SUBTITLE[view]}</p>
+          <h2 className="font-display text-base font-semibold">{cfg.title}</h2>
+          <p className="text-xs text-brand-ink/50 mt-0.5">{cfg.subtitle[view]}</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {view === 'yearly' && data?.available_years?.length > 0 && (
@@ -149,7 +166,7 @@ function EngagementChart({ barangayName }) {
             <SummaryCard
               title={label(labels.change, shownYear)}
               value={null}
-              hint={data && data.summary.change_pct == null ? 'No check-ins in the earlier period to compare' : 'Unique residents, not check-ins'}
+              hint={data && data.summary.change_pct == null ? cfg.noCompareHint : cfg.changeHint}
             >
               <ChangeValue pct={data?.summary.change_pct} />
             </SummaryCard>
@@ -158,7 +175,7 @@ function EngagementChart({ barangayName }) {
           <div className="mt-6 h-56 sm:h-64 engagement-chart">
             {data && !hasAny ? (
               <div className="h-full flex items-center justify-center rounded-xl border border-dashed border-brand-ink/15">
-                <p className="text-sm text-brand-ink/50">No mood check-ins from residents in this period yet.</p>
+                <p className="text-sm text-brand-ink/50">{cfg.emptyText}</p>
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -166,8 +183,8 @@ function EngagementChart({ barangayName }) {
                   <CartesianGrid vertical={false} stroke={GRID} />
                   <XAxis dataKey="label" axisLine={false} tickLine={false} fontSize={11} tick={{ fill: 'rgba(28,36,32,0.6)' }} interval={0} tickMargin={8} />
                   <YAxis axisLine={false} tickLine={false} fontSize={11} tick={{ fill: 'rgba(28,36,32,0.5)' }} width={36} allowDecimals={false} domain={[0, (max) => Math.max(4, Math.ceil(max * 1.15))]} />
-                  <Tooltip content={<ChartTooltip />} cursor={{ fill: 'rgba(47,93,80,0.07)', radius: 6 }} />
-                  <Bar dataKey="active_residents" name="Active residents" radius={[4, 4, 0, 0]} maxBarSize={44} animationDuration={450} animationEasing="ease-out">
+                  <Tooltip content={<ChartTooltip format={cfg.tooltip} />} cursor={{ fill: 'rgba(47,93,80,0.07)', radius: 6 }} />
+                  <Bar dataKey={cfg.valueKey} name={cfg.seriesName} radius={[4, 4, 0, 0]} maxBarSize={44} animationDuration={450} animationEasing="ease-out">
                     {series.map((s, i) => (
                       <Cell key={s.start} fill={i === lastIndex && s.range_label.includes('so far') ? BAR_PARTIAL : BAR} />
                     ))}
@@ -176,16 +193,14 @@ function EngagementChart({ barangayName }) {
               </ResponsiveContainer>
             )}
           </div>
-          <p className="text-[11px] text-brand-ink/45 mt-2">
-            Each resident counts once per {view === 'weekly' ? 'week' : 'month'}, however many check-ins they log. The lighter bar is the current {view === 'weekly' ? 'week' : 'month'}, still in progress.
-          </p>
+          <p className="text-[11px] text-brand-ink/45 mt-2">{cfg.footnote(view)}</p>
 
           {/* Same numbers as a table for screen readers. */}
           <table className="sr-only">
-            <caption>Active residents per {view === 'weekly' ? 'week' : 'month'}</caption>
-            <thead><tr><th>Period</th><th>Active residents</th></tr></thead>
+            <caption>{cfg.seriesName} per {view === 'weekly' ? 'week' : 'month'}</caption>
+            <thead><tr><th>Period</th><th>{cfg.seriesName}</th></tr></thead>
             <tbody>
-              {series.map((s) => <tr key={s.start}><td>{s.range_label}</td><td>{s.future ? 'No data yet' : s.active_residents}</td></tr>)}
+              {series.map((s) => <tr key={s.start}><td>{s.range_label}</td><td>{s.future ? 'No data yet' : s[cfg.valueKey]}</td></tr>)}
             </tbody>
           </table>
         </div>

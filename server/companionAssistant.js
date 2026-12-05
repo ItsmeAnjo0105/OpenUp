@@ -102,7 +102,7 @@ const RESIDENT_PAGES = [
   ['/appointments', 'My Appointments', 'requests and sessions with status; pay or use Care Credit, answer a proposed new time, cancel, join online session'],
   ['/group-counseling', 'Group Sessions', 'join upcoming group sessions'],
   ['/messages', 'Messages', 'inquiries with psychologists'],
-  ['/community', 'Community', 'resident posts and comments'],
+  ['/community', 'Testimonials', 'resident testimonials and comments'],
   ['/resources', 'Resources', 'wellness articles'],
   ['/notifications', 'Notifications', 'all notifications'],
   ['/profile', 'Profile', 'change name, email, password (current + new), trusted contacts'],

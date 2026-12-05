@@ -1,8 +1,52 @@
-import { IconUser, IconStar, IconCircleCheck, IconMapPin, IconHeadphones, IconClock, IconCalendarEvent, IconArrowRight, IconMessageCircle2 } from '@tabler/icons-react';
+import { IconUser, IconStar, IconCircleCheck, IconMapPin, IconHeadphones, IconClock, IconCalendarEvent, IconArrowRight, IconMessageCircle2, IconCalendarTime } from '@tabler/icons-react';
+import { formatSlotCompact } from '../utils/time';
+
+// Live status from the server's slot engine (GET /psychologists -> availability_status).
+// "Currently Available" = not in a session right now and at least one slot is
+// still bookable today. Anything else is "Currently Unavailable".
+const TAG = {
+  available: { label: 'Currently Available', cls: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200', dot: 'bg-emerald-500', pulse: true },
+  unavailable: { label: 'Currently Unavailable', cls: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', dot: 'bg-amber-500' },
+};
+
+export function AvailabilityTag({ status }) {
+  if (!status) return null;
+  const t = !status.in_session && status.state === 'available' ? TAG.available : TAG.unavailable;
+  return (
+    <span className={`flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full ${t.cls}`}>
+      <span className="relative flex w-2 h-2">
+        {t.pulse && <span className={`absolute inline-flex w-full h-full rounded-full opacity-60 animate-ping motion-reduce:hidden ${t.dot}`} />}
+        <span className={`relative inline-flex w-2 h-2 rounded-full ${t.dot}`} />
+      </span>
+      {t.label}
+    </span>
+  );
+}
+
+export function AvailabilityLine({ status }) {
+  if (!status) return null;
+  const slots = status.today_slots || [];
+  return (
+    <div className={`text-left mt-3 rounded-xl px-3 py-2.5 text-xs ${slots.length ? 'bg-emerald-50/70' : 'bg-amber-50/70'}`}>
+      <p className="flex items-center gap-1.5 font-semibold text-brand-ink/80">
+        <IconCalendarTime size={13} className="shrink-0" /> Available Today
+      </p>
+      {slots.length ? (
+        <ul className="flex flex-wrap gap-1 mt-1.5" aria-label="Open times today">
+          {slots.map((t) => (
+            <li key={t} className="font-medium text-emerald-800 bg-white/80 ring-1 ring-emerald-200 rounded-md px-1.5 py-0.5 tabular-nums">{formatSlotCompact(t)}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-brand-ink/60 mt-1">No available slots today.</p>
+      )}
+    </div>
+  );
+}
 
 const MAX_VISIBLE_TAGS = 3;
 
-function PsychologistCard({ psychologist, onBook, onMessage }) {
+function PsychologistCard({ psychologist, onBook, onMessage, onView }) {
   const name = psychologist.User?.name || `Psychologist #${psychologist.psychologist_id}`;
   const specialties = psychologist.specialties || [];
   const visibleTags = specialties.slice(0, MAX_VISIBLE_TAGS);
@@ -13,18 +57,22 @@ function PsychologistCard({ psychologist, onBook, onMessage }) {
       className="bg-brand-surface rounded-2xl overflow-hidden flex flex-col"
       style={{ border: '1.5px solid rgba(28,36,32,0.12)' }}
     >
-      <div className="p-4 pb-0 flex items-start justify-between">
-        {psychologist.is_verified && (
+      <div className="p-4 pb-0 flex items-start justify-between gap-2">
+        {psychologist.is_verified ? (
           <span className="flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-green-100 text-green-700">
             <IconCircleCheck size={12} stroke={2} /> Verified
           </span>
-        )}
+        ) : <span />}
+        <AvailabilityTag status={psychologist.availability_status} />
       </div>
 
       <div className="flex justify-center pt-2">
-        <div className="w-20 h-20 rounded-full overflow-hidden shrink-0">
+        <button
+          type="button" onClick={() => onView?.(psychologist)} aria-label={`View ${name}'s profile`}
+          className="group relative w-20 h-20 rounded-full overflow-hidden shrink-0 ring-2 ring-transparent hover:ring-brand-primary/40 focus-visible:ring-brand-primary transition"
+        >
           {psychologist.profile_photo_url ? (
-            <img src={psychologist.profile_photo_url} alt={name} className="w-full h-full object-cover" />
+            <img src={psychologist.profile_photo_url} alt="" className="w-full h-full object-cover transition-transform group-hover:scale-105" />
           ) : (
             <div
               className="w-full h-full flex items-center justify-center"
@@ -33,11 +81,12 @@ function PsychologistCard({ psychologist, onBook, onMessage }) {
               <IconUser size={32} color="white" stroke={1.5} />
             </div>
           )}
-        </div>
+        </button>
       </div>
 
       <div className="p-4 pt-3 flex flex-col flex-1 text-center">
-        <p className="text-sm font-semibold text-brand-ink truncate">{name}</p>
+        <button type="button" onClick={() => onView?.(psychologist)} className="text-sm font-semibold text-brand-ink truncate hover:text-brand-primary hover:underline underline-offset-2">{name}</button>
+        <button type="button" onClick={() => onView?.(psychologist)} className="self-center text-[11px] font-medium text-brand-primary/80 hover:text-brand-primary mt-0.5">View profile</button>
         {psychologist.credentials && (
           <p className="text-xs text-brand-ink/50 truncate">{psychologist.credentials}</p>
         )}
@@ -81,6 +130,8 @@ function PsychologistCard({ psychologist, onBook, onMessage }) {
             <IconHeadphones size={13} className="shrink-0" /> Online audio session
           </p>
         </div>
+
+        <AvailabilityLine status={psychologist.availability_status} />
 
         {/* Pins the price/duration footer, bio, and button to the bottom of the
             card regardless of how much variable content (tags, years, bio) sits

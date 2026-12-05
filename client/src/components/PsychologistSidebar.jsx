@@ -10,7 +10,7 @@ const items = [
   { label: 'My Clients', path: '/psychologist/clients', icon: '👥', color: 'bg-indigo-400/20' },
   { label: 'Resident Inquiries', path: '/psychologist/inquiries', icon: '📨', color: 'bg-violet-400/20' },
   { label: 'Group Sessions', path: '/psychologist/group-sessions', icon: '🧑‍🤝‍🧑', color: 'bg-teal-400/20' },
-  { label: 'Notes', path: '/psychologist/notes', icon: '📝', color: 'bg-amber-400/20' },
+  { label: 'Wellness Articles', path: '/psychologist/resources', icon: '✍️', color: 'bg-rose-400/20' },
   { label: 'Schedule', path: '/psychologist/schedule', icon: '📅', color: 'bg-cyan-400/20' },
   { label: 'Reports', path: '/psychologist/reports', icon: '📊', color: 'bg-lime-400/20' },
   { label: 'Notifications', path: '/notifications', icon: '🔔', color: 'bg-yellow-400/20' },

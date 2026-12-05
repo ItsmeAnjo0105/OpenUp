@@ -75,9 +75,10 @@ function WeekView({ currentDate, bookingsByDate, weeklyWindows, dateOverridesByD
                 />
               ))}
               {dayBookings.map((b) => {
-                const hour = new Date(b.schedule).getHours();
+                const at = new Date(b.schedule);
+                const hour = at.getHours();
                 if (hour < HOURS[0] || hour > HOURS[HOURS.length - 1]) return null;
-                const top = (hour - HOURS[0]) * ROW_HEIGHT;
+                const top = (hour + at.getMinutes() / 60 - HOURS[0]) * ROW_HEIGHT; // 1:30 sits halfway down the 1 PM row
                 return (
                   <div key={b.booking_id} className="absolute left-0.5 right-0.5" style={{ top: top + 2, height: ROW_HEIGHT - 4 }}>
                     <AppointmentCard booking={b} onClick={onSelectBooking} compact style={{ height: '100%' }} />

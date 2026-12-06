@@ -8,6 +8,7 @@ import PsychologistTopBar from '../components/PsychologistTopBar';
 import { getJson } from '../utils/resourceApi';
 import { confirmAction } from '../utils/confirm';
 import { showToast } from '../utils/toast';
+import { getSchedulingConfig, loadSchedulingConfig } from '../utils/schedulingConfig';
 
 const send = (path, method, body) => getJson(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
 const fmtWhen = (d) => new Date(d).toLocaleString('en-PH', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -26,7 +27,8 @@ const EMPTY = { topic: '', schedule: '', max_participants: 8, session_type: 'onl
 function validate(f) {
   if (!f.topic.trim()) return 'Add a session topic.';
   if (!f.schedule) return 'Choose a date and time.';
-  if (new Date(f.schedule).getTime() < Date.now() + 30 * 60000) return 'Schedule the session at least 30 minutes from now.';
+  const lead = getSchedulingConfig().booking_lead_minutes;
+  if (new Date(f.schedule).getTime() < Date.now() + lead * 60000) return `Schedule the session at least ${lead} minutes from now.`;
   const n = Number(f.max_participants);
   if (!Number.isInteger(n) || n < 2 || n > 8) return 'Max participants must be between 2 and 8.';
   if (f.session_type === 'face_to_face' && !f.location.trim()) return 'Add where the face-to-face session will be held.';
@@ -183,6 +185,7 @@ function SessionCard({ s, onView, onEdit, onCancel }) {
 }
 
 function PsychologistGroupSessions() {
+  useEffect(() => { loadSchedulingConfig(); }, []);
   const [sessions, setSessions] = useState(null);
   const [error, setError] = useState('');
   const [form, setForm] = useState(EMPTY);

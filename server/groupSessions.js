@@ -40,7 +40,8 @@ function createGroupSessions({ supabase, app, requireAuth, requireRole, requireV
     if (body.schedule !== undefined || !partial) {
       const t = new Date(body.schedule);
       if (!body.schedule || Number.isNaN(t.getTime())) return { error: 'Choose a date and time.' };
-      if (t.getTime() < Date.now() + 30 * MIN) return { error: 'Schedule the session at least 30 minutes from now.' };
+      const lead = process.env.DEMO_SCHEDULING !== 'false' ? 5 : 30; // demo scheduling: 5 minutes
+      if (t.getTime() < Date.now() + lead * MIN) return { error: `Schedule the session at least ${lead} minutes from now.` };
       if (t.getTime() > Date.now() + 180 * 24 * 60 * MIN) return { error: 'Schedule the session within the next 6 months.' };
       out.schedule = t.toISOString();
     }

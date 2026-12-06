@@ -131,7 +131,10 @@ io.on('connection', (socket) => {
       // (see /bookings/:id/messages), so it listens on that same room.
       const { data: pair } = await supabase
         .from('Booking').select('resident_id, psychologist_id').eq('booking_id', bookingId).single();
-      if (pair) socket.join(`inquiry-${pair.resident_id}-${pair.psychologist_id}`);
+      if (pair) {
+        socket.join(`inquiry-${pair.resident_id}-${pair.psychologist_id}`);
+        (socket.data.threads ||= new Map()).set(`inquiry-${pair.resident_id}-${pair.psychologist_id}`, role);
+      }
     } catch {
       socket.emit('chat-error', { error: 'Invalid session' });
     }
@@ -153,9 +156,21 @@ io.on('connection', (socket) => {
       const role = await getInquiryParticipantRole(residentId, resolvedPsychologistId, user);
       if (!role || !resolvedPsychologistId) return socket.emit('chat-error', { error: 'Not authorized for this conversation' });
       socket.join(`inquiry-${residentId}-${resolvedPsychologistId}`);
+      (socket.data.threads ||= new Map()).set(`inquiry-${residentId}-${resolvedPsychologistId}`, role);
     } catch {
       socket.emit('chat-error', { error: 'Invalid session' });
     }
+  });
+
+  // Typing indicator: relayed live to the OTHER person in the conversation(s)
+  // this socket has proven it belongs to (joined above). Nothing is stored.
+  socket.on('inquiry-typing', ({ typing } = {}) => {
+    for (const [room, role] of socket.data.threads || []) {
+      socket.to(room).emit('inquiry-typing', { room, role, typing: Boolean(typing) });
+    }
+  });
+  socket.on('disconnect', () => {
+    for (const [room, role] of socket.data.threads || []) socket.to(room).emit('inquiry-typing', { room, role, typing: false });
   });
 
   // Lets a logged-in client receive events addressed to them specifically (e.g.
@@ -1504,6 +1519,14 @@ function phLocalInstant(dateStr, hour, minute = 0) {
 // 10:15, 11:30 ...) while a full session still fits before its end.
 const SESSION_MINUTES = 60;
 const BUFFER_MINUTES = 15;
+// DEMO scheduling (on until DEMO_SCHEDULING=false is set): lets a demo book a
+// call that starts in a few minutes. Normal rules in brackets.
+//   shortest availability window / bookable slot   15 min  (1 hour)
+//   same-day lead time before a session starts       5 min  (30 min)
+//   same-day payment time                            5 min  (30 min)
+const DEMO_SCHEDULING = process.env.DEMO_SCHEDULING !== 'false';
+const MIN_WINDOW_MINUTES = DEMO_SCHEDULING ? 15 : SESSION_MINUTES;
+const BOOKING_LEAD_MINUTES = DEMO_SCHEDULING ? 5 : 30;
 const SLOT_STEP = SESSION_MINUTES + BUFFER_MINUTES;
 const toMinutes = (t) => {
   const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(String(t || ''));
@@ -1518,7 +1541,7 @@ function checkWindow(start, end) {
   const s = toMinutes(start); const e = toMinutes(end);
   if (s === null || e === null) return { error: 'Times must look like HH:MM.' };
   if (s % 15 || e % 15) return { error: 'Use times on the quarter hour (:00, :15, :30 or :45).' };
-  if (e - s < SESSION_MINUTES) return { error: 'The end time must be at least 1 hour after the start time (sessions are 1 hour).' };
+  if (e - s < MIN_WINDOW_MINUTES) return { error: MIN_WINDOW_MINUTES >= 60 ? 'The end time must be at least 1 hour after the start time (sessions are 1 hour).' : `Leave at least ${MIN_WINDOW_MINUTES} minutes between the start and end time.` };
   return { s, e, start: minutesLabel(s), end: e === 1440 ? '23:59' : minutesLabel(e) };
 }
 function findOverlap(win, rows) {
@@ -1534,7 +1557,7 @@ function windowStarts(w) {
   if (s === null || e === null) return [];
   if (e === 1439) e = 1440; // "23:59" means midnight
   const out = [];
-  for (let t = s; t + SESSION_MINUTES <= e; t += SLOT_STEP) out.push(t);
+  for (let t = s; t + MIN_WINDOW_MINUTES <= e; t += SLOT_STEP) out.push(t);
   return out;
 }
 
@@ -1551,7 +1574,7 @@ function freeStartsInWindow(w, taken) {
   if (e === 1439) e = 1440;
   const out = [];
   let t = s;
-  while (t + SESSION_MINUTES <= e) {
+  while (t + MIN_WINDOW_MINUTES <= e) {
     const blocking = taken.filter((b) => clashesWithBuffer(t, b));
     if (!blocking.length) { out.push(t); t += SLOT_STEP; continue; }
     const next = Math.max(...blocking) + SESSION_MINUTES + BUFFER_MINUTES;
@@ -1559,6 +1582,12 @@ function freeStartsInWindow(w, taken) {
   }
   return out;
 }
+
+// The scheduling rules the app shows (demo scheduling or normal).
+app.get('/scheduling/config', (req, res) => res.json({
+  demo: DEMO_SCHEDULING, session_minutes: SESSION_MINUTES, buffer_minutes: BUFFER_MINUTES,
+  min_window_minutes: MIN_WINDOW_MINUTES, booking_lead_minutes: BOOKING_LEAD_MINUTES, same_day_payment_minutes: BOOKING_LEAD_MINUTES,
+}));
 
 // GET /psychologists/:id/availability?month=YYYY-MM — for the resident's booking
 // calendar: which dates have any free slot, and exactly which hour slots are free,
@@ -1678,8 +1707,8 @@ async function computeMonthAvailability(psychologistId, month, ignoreBookingId) 
       for (const mins of freeStartsInWindow(w, taken)) {
         const label = minutesLabel(mins);
         allSlotSet.add(label);
-        // Same-day times need at least 30 minutes left for payment before they start.
-        if (phLocalInstant(dateStr, Math.floor(mins / 60), mins % 60).getTime() >= now.getTime() + 30 * 60000) slotSet.add(label);
+        // Same-day times need enough time left for payment before they start.
+        if (phLocalInstant(dateStr, Math.floor(mins / 60), mins % 60).getTime() >= now.getTime() + BOOKING_LEAD_MINUTES * 60000) slotSet.add(label);
       }
     }
 
@@ -5104,7 +5133,7 @@ const APPOINTMENT_PAYMENT_HOURS = Number(process.env.APPOINTMENT_PAYMENT_HOURS) 
 // and never later than the session's start. If that leaves less than 30
 // minutes, the appointment can't be accepted for that time (null).
 // APPOINTMENT_PAYMENT_HOURS (old 24 h setting) is no longer used.
-const PAY_WINDOW_SAME_DAY_MIN = 30;
+const PAY_WINDOW_SAME_DAY_MIN = BOOKING_LEAD_MINUTES; // 30 (5 in demo scheduling)
 const PAY_WINDOW_MIN = 120;
 const manilaYmd = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
 function paymentDueAt(scheduleIso, now = new Date()) {
@@ -5115,7 +5144,7 @@ function paymentDueAt(scheduleIso, now = new Date()) {
   if (due - now.getTime() < PAY_WINDOW_SAME_DAY_MIN * 60000) return null;
   return new Date(due).toISOString();
 }
-const NOT_ENOUGH_PAY_TIME = 'This session starts too soon to leave the resident at least 30 minutes to pay. Propose a later time instead.';
+const NOT_ENOUGH_PAY_TIME = `This session starts too soon to leave the resident at least ${PAY_WINDOW_SAME_DAY_MIN} minutes to pay. Propose a later time instead.`;
 const fmtWhen = (iso) => new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long', timeStyle: 'short' });
 const fmtDate = (iso) => new Date(iso).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long' });
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' });
@@ -5253,7 +5282,7 @@ app.post('/bookings', requireAuth, requireRole('resident'), async (req, res) => 
     if (mine?.length) return res.status(409).json({ error: 'You already have an appointment at this time. Please choose another schedule.' });
   }
   if (!paymentDueAt(schedule)) {
-    return res.status(409).json({ error: 'This time starts too soon — same-day sessions need at least 30 minutes for payment. Please choose another available schedule.' });
+    return res.status(409).json({ error: `This time starts too soon — same-day sessions need at least ${PAY_WINDOW_SAME_DAY_MIN} minutes for payment. Please choose another available schedule.` });
   }
   if (!(await isOfferedSlot(psych.psychologist_id, schedule))) {
     return res.status(409).json({ error: 'That time is no longer available. Please choose another schedule.' });
@@ -5412,7 +5441,7 @@ app.post('/bookings/:id/reschedule-response', requireAuth, requireRole('resident
     const { data: cur } = await supabase.from('Booking').select('proposed_schedule, schedule').eq('booking_id', Number(req.params.id)).eq('resident_id', req.user.user_id).maybeSingle();
     const when = cur?.proposed_schedule || cur?.schedule;
     dueAt = when ? paymentDueAt(when) : null;
-    if (when && !dueAt && !(await hasPaidPayment(Number(req.params.id)))) return res.status(409).json({ error: 'This new time starts too soon to leave 30 minutes for payment. Please reject it and choose another available schedule.' });
+    if (when && !dueAt && !(await hasPaidPayment(Number(req.params.id)))) return res.status(409).json({ error: `This new time starts too soon to leave ${PAY_WINDOW_SAME_DAY_MIN} minutes for payment. Please reject it and choose another available schedule.` });
   }
   const { data, error } = await supabase.rpc('respond_appointment_reschedule', {
     p_booking_id: Number(req.params.id), p_resident_id: req.user.user_id, p_accept: accept, p_due_at: dueAt || new Date(Date.now() + PAY_WINDOW_SAME_DAY_MIN * 60000).toISOString(),

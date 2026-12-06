@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
 import ConfirmDialog from './ConfirmDialog';
-import { formatHour12, timeToMinutes, SESSION_MINUTES } from '../utils/time';
+import { formatHour12, timeToMinutes, minutesToTime } from '../utils/time';
+import { useSchedulingConfig, minutesLabel } from '../utils/schedulingConfig';
 import TimePicker from './TimePicker';
 
 const MONTH_LABELS = [
@@ -28,6 +29,7 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
   const [form, setForm] = useState({ start_time: '09:00', end_time: '17:00' });
   const [formError, setFormError] = useState('');
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const { min_window_minutes: minWindow } = useSchedulingConfig();
 
   const monthStr = `${viewYear}-${pad(viewMonth + 1)}`;
 
@@ -81,20 +83,28 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
     setForm({ start_time: '09:00', end_time: '17:00' });
   };
 
-  const addOverrideWindow = async (e) => {
-    e.preventDefault();
+  // Save hours for the date; overlapping custom hours are replaced by the
+  // combined block (removed first, then the merged window is added).
+  const saveHours = async (touching, start, end) => {
     setFormError('');
     try {
+      for (const w of touching) {
+        const r = await fetch(`${API_URL}/psychologists/me/date-overrides/${w.override_id}`, { method: 'DELETE', headers: authHeader() });
+        if (!r.ok) { setFormError('Could not update the existing hours. Please try again.'); return { error: 'Could not update the existing hours.' }; }
+        setOverrides((prev) => prev.filter((o) => o.override_id !== w.override_id));
+      }
       const res = await fetch(`${API_URL}/psychologists/me/date-overrides`, {
         method: 'POST',
         headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date: selectedDate, ...form }),
+        body: JSON.stringify({ date: selectedDate, start_time: start, end_time: end }),
       });
       const data = await res.json();
-      if (!res.ok) { setFormError(data.error || 'Could not add this window.'); return; }
+      if (!res.ok) { setFormError(data.error || 'Could not save these hours.'); return { error: data.error || 'Could not save these hours.' }; }
       setOverrides((prev) => [...prev, data]);
+      return undefined;
     } catch {
       setFormError('Could not reach the server.');
+      return { error: 'Could not reach the server.' };
     }
   };
 
@@ -249,10 +259,18 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
             {(() => {
               const s0 = timeToMinutes(form.start_time);
               const e0 = timeToMinutes(form.end_time);
-              const tooShort = e0 - s0 < SESSION_MINUTES;
-              const overlap = modalInfo.status === 'custom' && modalInfo.windows.find((w) => s0 < timeToMinutes(w.end_time) && timeToMinutes(w.start_time) < e0);
+              const tooShort = e0 - s0 < minWindow;
+              // Custom hours on this date that touch or overlap the new range get
+              // combined with it into one block (e.g. 3–4 PM + 9 AM–5 PM = 9 AM–5 PM).
+              const touching = modalInfo.status === 'custom'
+                ? modalInfo.windows.filter((w) => w.override_id && s0 <= timeToMinutes(w.end_time) && timeToMinutes(w.start_time) <= e0)
+                : [];
+              const overlap = modalInfo.status === 'custom' && modalInfo.windows.some((w) => timeToMinutes(w.start_time) <= s0 && timeToMinutes(w.end_time) >= e0);
+              const mergedStart = Math.min(s0, ...touching.map((w) => timeToMinutes(w.start_time)));
+              const mergedEnd = Math.max(e0, ...touching.map((w) => timeToMinutes(w.end_time)));
+              const mergedLabel = `${formatHour12(minutesToTime(mergedStart))} – ${formatHour12(minutesToTime(mergedEnd % 1440 === 0 && mergedEnd ? 1439 : mergedEnd))}`;
               const problem = tooShort
-                ? (e0 <= s0 ? 'The end time must be after the start time.' : 'Leave at least 1 hour, sessions are 1 hour long.')
+                ? (e0 <= s0 ? 'The end time must be after the start time.' : (minWindow >= 60 ? 'Leave at least 1 hour, sessions are 1 hour long.' : `Leave at least ${minutesLabel(minWindow)}.`))
                 : '';
               return (
                 <form
@@ -260,14 +278,16 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
                     e.preventDefault();
                     if (problem || overlap) return;
                     confirmAction({
-                      title: 'Set Custom Hours for This Date',
-                      message: modalInfo.status === 'default'
-                        ? 'Residents will only be able to book the hours you set for this date. Your weekly default hours will not apply on this date.'
-                        : 'Residents will only be able to book the hours you set for this date, instead of your weekly schedule.',
-                      details: [{ label: 'Hours', value: `${formatHour12(form.start_time)} – ${formatHour12(form.end_time)}` }],
-                      question: 'Are you sure you want to set custom hours for this date?',
+                      title: 'Save Hours for This Date',
+                      message: touching.length
+                        ? `These hours overlap ${touching.map((w) => `${formatHour12(w.start_time)}–${formatHour12(w.end_time)}`).join(', ')} already set for this date, so they will be combined into one block.`
+                        : modalInfo.status === 'default'
+                          ? 'Residents will only be able to book the hours you set for this date. Your weekly default hours will not apply on this date.'
+                          : 'Residents will be able to book these hours on this date, together with the other hours already set.',
+                      details: [{ label: 'Hours', value: touching.length ? mergedLabel : `${formatHour12(form.start_time)} – ${formatHour12(form.end_time)}` }],
+                      question: 'Save these hours?',
                       cancelLabel: 'Go Back', confirmLabel: 'Yes, Save Hours', tone: 'neutral',
-                      onConfirm: () => addOverrideWindow({ preventDefault() {} }),
+                      onConfirm: () => saveHours(touching, minutesToTime(mergedStart), mergedEnd >= 1440 ? '23:59' : minutesToTime(mergedEnd)),
                     });
                   }}
                   className="rounded-xl border border-brand-ink/10 p-4 mb-4"
@@ -279,7 +299,7 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
                   </div>
                   {problem && <p className="text-xs text-red-600 mt-3">{problem}</p>}
                   <button type="submit" disabled={Boolean(problem || overlap)} className="mt-4 w-full text-sm font-semibold px-4 py-2.5 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark disabled:opacity-40">
-                    {overlap ? 'Already in your hours for this date' : <>Add {formatHour12(form.start_time)} – {formatHour12(form.end_time)}</>}
+                    {overlap ? 'Already in your hours for this date' : touching.length ? <>Save {mergedLabel}</> : <>Save {formatHour12(form.start_time)} – {formatHour12(form.end_time)}</>}
                   </button>
                 </form>
               );

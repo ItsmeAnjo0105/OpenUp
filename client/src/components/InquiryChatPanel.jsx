@@ -30,6 +30,10 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
+  const [otherTyping, setOtherTyping] = useState(false);
+  const socketRef = useRef(null);
+  const typingState = useRef({ on: false, stopTimer: null, lastSent: 0 });
+  const otherTypingTimer = useRef(null);
   const bottomRef = useRef(null);
   const onActivityRef = useRef(onActivity);
   useEffect(() => { onActivityRef.current = onActivity; }, [onActivity]);
@@ -68,6 +72,15 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
     load();
 
     const socket = io(API_URL);
+    socketRef.current = socket;
+    // The other person typing (live). Hidden after a few seconds without news,
+    // in case their "stopped" signal never arrives.
+    socket.on('inquiry-typing', ({ role, typing }) => {
+      if (role === myRole) return;
+      clearTimeout(otherTypingTimer.current);
+      setOtherTyping(Boolean(typing));
+      if (typing) otherTypingTimer.current = setTimeout(() => setOtherTyping(false), 6000);
+    });
     let connectedBefore = false;
     // Join on EVERY connect: after a dropped connection the server has forgotten
     // this socket's room, so without re-joining no new messages would arrive.
@@ -87,6 +100,8 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
       setMessages((prev) => (prev.some((m) => m.message_id === message.message_id) ? prev : [...prev.filter((m) => !m.client_status), message, ...prev.filter((m) => m.client_status)]));
       // Seeing it live while the thread is open counts as reading it.
       if (message.sender_role !== myRole) {
+        clearTimeout(otherTypingTimer.current);
+        setOtherTyping(false);
         load();
         onActivityRef.current?.();
       }
@@ -98,13 +113,37 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
 
     return () => {
       cancelled = true;
+      try { socket.emit('inquiry-typing', { typing: false }); } catch { /* */ }
+      clearTimeout(otherTypingTimer.current);
+      socketRef.current = null;
       socket.disconnect();
     };
   }, [messagesUrl, residentId, psychologistId, myRole]);
 
+  // Follow new messages only while the reader is at (or near) the bottom, or
+  // just sent one; otherwise show a "new messages" pill instead of jumping.
+  const scrollBoxRef = useRef(null);
+  const nearBottom = useRef(true);
+  const [newBelow, setNewBelow] = useState(false);
+  const onScroll = () => {
+    const el = scrollBoxRef.current;
+    if (!el) return;
+    nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (nearBottom.current) setNewBelow(false);
+  };
+  const toLatest = () => { bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); nearBottom.current = true; setNewBelow(false); };
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages]);
+    const last = messages[messages.length - 1];
+    if (nearBottom.current || last?.sender_role === myRole) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      return undefined;
+    }
+    const id = setTimeout(() => setNewBelow(true), 0);
+    return () => clearTimeout(id);
+  }, [messages, myRole]);
+  useEffect(() => {
+    if (otherTyping && nearBottom.current) bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [otherTyping]);
 
   // Shown at once as "Sending…", replaced by the saved message (or marked
   // "Failed" with Retry). The server's copy may arrive over the socket first;
@@ -130,6 +169,24 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
     }
   };
 
+  // My typing status: "typing" at most every 2 s while keys are pressed,
+  // "stopped" after 3 s of no typing, on send, or when leaving.
+  const sendTyping = (on) => {
+    const st = typingState.current;
+    const s0 = socketRef.current;
+    if (!s0) return;
+    if (on) {
+      if (!st.on || Date.now() - st.lastSent > 2000) { s0.emit('inquiry-typing', { typing: true }); st.lastSent = Date.now(); }
+      st.on = true;
+      clearTimeout(st.stopTimer);
+      st.stopTimer = setTimeout(() => sendTyping(false), 3000);
+    } else if (st.on) {
+      st.on = false;
+      clearTimeout(st.stopTimer);
+      s0.emit('inquiry-typing', { typing: false });
+    }
+  };
+
   const send = (e) => {
     e.preventDefault();
     const body = draft.trim();
@@ -137,6 +194,7 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
     tempSeq.current += 1;
     const tempId = `tmp-${Date.now()}-${tempSeq.current}`;
     setDraft('');
+    sendTyping(false);
     setError('');
     setMessages((prev) => [...prev, { message_id: tempId, sender_role: myRole, body, created_at: new Date().toISOString(), read_at: null, client_status: 'sending' }]);
     deliver(tempId, body);
@@ -148,7 +206,8 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
 
   return (
     <div className={`bg-brand-surface flex flex-col min-h-0 ${className}`}>
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1.5 min-h-0" style={{ backgroundColor: 'rgba(241,244,240,0.55)' }}>
+      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div ref={scrollBoxRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-4 py-4 space-y-1.5 min-h-0" style={{ backgroundColor: 'rgba(241,244,240,0.55)' }}>
         {error && <p className="text-xs text-red-600 text-center">{error}</p>}
         {loading && messages.length === 0 && (
           <p className="text-sm text-brand-ink/40 text-center py-10">Loading conversation...</p>
@@ -209,13 +268,32 @@ function InquiryChatPanel({ myRole, residentId, psychologistId, otherName, onAct
             </div>
           );
         })}
+        {otherTyping && (
+          <div className="flex justify-start" role="status" aria-live="polite">
+            <span className="inline-flex items-center gap-2 text-xs text-brand-ink/55 bg-brand-surface rounded-2xl rounded-bl-md px-3 py-2 shadow-sm" style={{ border: '1px solid rgba(28,36,32,0.06)' }}>
+              <span className="flex gap-0.5" aria-hidden="true">
+                <span className="w-1.5 h-1.5 rounded-full bg-brand-ink/40 animate-bounce [animation-delay:-0.3s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-brand-ink/40 animate-bounce [animation-delay:-0.15s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-brand-ink/40 animate-bounce" />
+              </span>
+              {otherName ? `${otherName} is typing…` : 'Typing…'}
+            </span>
+          </div>
+        )}
         <div ref={bottomRef} />
+      </div>
+      {newBelow && (
+        <button type="button" onClick={toLatest} className="absolute bottom-2 left-1/2 -translate-x-1/2 text-xs font-semibold px-3 py-1.5 rounded-full text-white shadow-lg" style={{ backgroundColor: '#2b4d3f' }}>
+          New messages ↓
+        </button>
+      )}
       </div>
 
       <form onSubmit={send} className="flex items-end gap-2 p-3 border-t border-brand-ink/10 shrink-0">
         <textarea
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => { setDraft(e.target.value); sendTyping(e.target.value.trim().length > 0); }}
+          onBlur={() => sendTyping(false)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) send(e);
           }}

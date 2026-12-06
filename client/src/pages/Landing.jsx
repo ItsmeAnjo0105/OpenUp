@@ -53,6 +53,34 @@ function SvgIcon({ name, className }) {
 // photo and shows through the glass. Screen bounds were measured from the image's
 // transparent pixels (x 109-289, y 108-474 of 622x700). The screen's content is
 // laid out once (294px wide) and scaled with the phone, so it fits any size.
+// Lays the phone/tablet hero out at a fixed design size and scales the whole
+// picture down to fit the space, so the phone and its cards keep their
+// arrangement on narrow screens or with a bigger display size / zoom.
+// 380x372 below the sm breakpoint, 580x478 from sm up (same as the classes inside).
+function FitStage({ children }) {
+  const ref = useRef(null);
+  const [fit, setFit] = useState({ w: 380, h: 372, scale: 1, left: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const ro = new ResizeObserver(() => {
+      const [w, h] = window.matchMedia('(min-width: 640px)').matches ? [580, 478] : [380, 372];
+      const avail = el.clientWidth;
+      const scale = Math.min(1, avail / w);
+      setFit({ w, h, scale, left: Math.max(0, (avail - w * scale) / 2) });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className="relative w-full overflow-hidden" style={{ height: fit.h * fit.scale }}>
+      <div className="absolute top-0" style={{ left: fit.left, width: fit.w, height: fit.h, transform: `scale(${fit.scale})`, transformOrigin: 'top left' }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function HeroPhone({ width = 500 }) {
   return (
     <div className="relative" style={{ width }}>
@@ -560,12 +588,13 @@ function Landing() {
             {/* Phone/tablet version of the hero stage: same phone and cards, sized
                 to stay readable on small screens (the desktop stage is below). */}
             {!authMode && (
-              <div className="lg:hidden relative mx-auto w-full max-w-[380px] sm:max-w-[580px] h-[372px] sm:h-[478px] -mt-2" aria-hidden="true">
+              <div className="lg:hidden mx-auto w-full max-w-[380px] sm:max-w-[580px] -mt-2" aria-hidden="true">
+               <FitStage>
                 <div className="absolute left-1/2 top-0 -translate-x-[46%]">
                   <div className="sm:hidden"><HeroPhone width={320} /></div>
                   <div className="hidden sm:block"><HeroPhone width={420} /></div>
                 </div>
-                <div className="lp-float-a absolute -left-1 sm:left-6 top-6 sm:top-12 w-[150px] sm:w-[190px]">
+                <div className="lp-float-a absolute left-1 sm:left-6 top-6 sm:top-12 w-[150px] sm:w-[190px]">
                   <div className="bg-white rounded-xl shadow-lg p-2 flex items-center gap-2">
                     <img src={lguLogo} alt="" draggable="false" className="w-8 h-8 rounded-full shrink-0" />
                     <div className="min-w-0">
@@ -574,7 +603,7 @@ function Landing() {
                     </div>
                   </div>
                 </div>
-                <div className="lp-float-e absolute -right-1 sm:right-4 top-28 sm:top-36 w-[160px] sm:w-[200px]">
+                <div className="lp-float-e absolute right-1 sm:right-4 top-28 sm:top-36 w-[160px] sm:w-[200px]">
                   <div className="bg-white rounded-xl shadow-lg p-2 flex items-center gap-2">
                     <span className="relative w-8 h-8 shrink-0">
                       <img src={heroPsychologist} alt="" draggable="false" className="w-8 h-8 rounded-full object-cover bg-teal-50" style={{ objectPosition: '50% 12%' }} />
@@ -586,7 +615,7 @@ function Landing() {
                     </div>
                   </div>
                 </div>
-                <div className="lp-float-b absolute -right-1 sm:right-2 top-[205px] sm:top-[268px] w-[150px] sm:w-[200px]">
+                <div className="lp-float-b absolute right-1 sm:right-2 top-[205px] sm:top-[268px] w-[150px] sm:w-[200px]">
                   <div className="bg-white rounded-xl rounded-bl-sm shadow-lg p-2.5">
                     <div className="flex items-center gap-1.5 mb-0.5">
                       <SvgIcon name="chat" className="w-3.5 h-3.5 text-teal-700" />
@@ -601,6 +630,7 @@ function Landing() {
                     <p className="text-[10px] font-semibold text-slate-600 leading-snug">Small steps make big changes.</p>
                   </div>
                 </div>
+               </FitStage>
               </div>
             )}
 

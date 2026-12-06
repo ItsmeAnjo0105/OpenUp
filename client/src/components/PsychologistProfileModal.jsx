@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  IconX, IconUser, IconRosetteDiscountCheck, IconStar, IconBriefcase, IconHeadphones, IconMapPin, IconClock,
+  IconX, IconUser, IconRosetteDiscountCheck, IconBriefcase, IconHeadphones, IconMapPin, IconClock,
   IconCalendarEvent, IconArrowRight, IconMessageCircle2, IconZoomIn,
 } from '@tabler/icons-react';
 import { PresenceTag, AvailabilityLine } from './PsychologistCard';
@@ -72,11 +72,6 @@ function PsychologistProfileModal({ psychologist: p, onClose, onBook, onMessage,
             {p.is_verified && (
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-green-100 text-green-800">
                 <IconRosetteDiscountCheck size={13} /> PRC verified
-              </span>
-            )}
-            {p.rating != null && (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink/70">
-                <IconStar size={13} fill="#E8A33D" color="#E8A33D" /> {Number(p.rating).toFixed(1)}
               </span>
             )}
           </div>

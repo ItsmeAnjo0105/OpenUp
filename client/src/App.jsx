@@ -43,6 +43,8 @@ import AdminCommunity from './pages/AdminCommunity';
 import AdminResources from './pages/AdminResources';
 import AdminAIManagement from './pages/AdminAIManagement';
 import AdminReports from './pages/AdminReports';
+import AdminSessionFeedback from './pages/AdminSessionFeedback';
+import AdminPsychologistReports from './pages/AdminPsychologistReports';
 import AdminAnnouncements from './pages/AdminAnnouncements';
 import AdminSettings from './pages/AdminSettings';
 import AdminProfile from './pages/AdminProfile';
@@ -145,6 +147,8 @@ function App() {
       <Route path="/admin/resources" element={<AdminResources />} />
       <Route path="/admin/ai-management" element={<AdminAIManagement />} />
       <Route path="/admin/reports" element={<AdminReports />} />
+      <Route path="/admin/session-feedback" element={<AdminSessionFeedback />} />
+      <Route path="/admin/psychologist-reports" element={<AdminPsychologistReports />} />
       <Route path="/admin/announcements" element={<AdminAnnouncements />} />
       <Route path="/admin/settings" element={<AdminSettings />} />
       <Route path="/admin/profile" element={<AdminProfile />} />

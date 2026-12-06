@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   IconCalendarEvent, IconClock, IconVideo, IconBuildingHospital, IconCash, IconReceipt,
-  IconCalendarRepeat, IconAlertTriangle, IconWallet, IconCreditCard, IconX, IconCircleCheck,
+  IconCalendarRepeat, IconAlertTriangle, IconWallet, IconCreditCard, IconX, IconCircleCheck, IconStar, IconFlag, IconLock,
 } from '@tabler/icons-react';
+import { FeedbackModal, ReportModal } from '../components/SessionFeedback';
 import Layout from '../components/Layout';
 import CounselingTabs from '../components/CounselingTabs';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -205,8 +206,14 @@ function PaymentCountdown({ dueAt, onExpired }) {
   );
 }
 
-function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh }) {
+// A report needs a session that took place (or should have): completed, or
+// confirmed and its time has passed (e.g. the psychologist did not attend).
+const canReport = (b, status) => status === 'completed' || (status === 'confirmed_paid' && new Date(b.schedule) <= new Date());
+
+function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFeedback, onReport }) {
   const status = deriveStatus(b);
+  const responded = fb?.responded.has(b.booking_id);
+  const report = fb?.reported.get(b.booking_id);
   const meta = STATUS_META[status];
   const paid = (b.Payment || []).find((p) => p.status === 'paid');
   const pending = (b.Payment || []).find((p) => p.status === 'pending');
@@ -262,6 +269,22 @@ function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh }) {
       )}
       {b.reason && <p className="text-xs text-brand-ink/50 mt-2">Your note: {b.reason}</p>}
 
+      {/* Private post-session feedback (never shown back) and, separately, reporting. */}
+      {fb && status === 'completed' && !responded && (
+        <div className="mt-3 rounded-xl bg-amber-50/70 border border-amber-200/70 px-3 py-2.5 flex items-center gap-3 flex-wrap">
+          <p className="text-sm text-brand-ink/80 flex-1 min-w-[12rem]"><span className="font-medium">How was your session?</span> Rate it privately — only the OpenUp admin team sees your answer.</p>
+          <button onClick={() => onFeedback(b)} className="text-sm font-semibold px-4 py-2 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark inline-flex items-center gap-1.5"><IconStar size={15} /> Rate session</button>
+        </div>
+      )}
+      {fb && status === 'completed' && responded && (
+        <p className="text-xs text-brand-ink/55 mt-3 flex items-center gap-1.5"><IconLock size={13} /> Thank you — your response for this session was shared privately.</p>
+      )}
+      {fb && report && (
+        <p className="text-xs text-red-800 bg-red-50 rounded-xl px-3 py-2 mt-2 flex items-center gap-1.5 flex-wrap">
+          <IconFlag size={13} /> You reported this session · Reference <span className="font-semibold">{report.reference_no}</span> · {report.status_label}
+        </p>
+      )}
+
       <div className="flex flex-wrap gap-2 mt-4">
         {NEEDS_PAYMENT.includes(status) && (
           <button onClick={() => onPay(b)} className="text-sm font-semibold px-5 py-2.5 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark">
@@ -284,6 +307,11 @@ function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh }) {
             Choose another schedule
           </Link>
         )}
+        {fb && canReport(b, status) && !report && (
+          <button onClick={() => onReport(b)} className="text-sm font-medium px-4 py-2.5 rounded-full border border-red-200 text-red-600 hover:bg-red-50 inline-flex items-center gap-1.5">
+            <IconFlag size={15} /> Report psychologist
+          </button>
+        )}
         {status === 'confirmed_paid' && new Date(b.schedule) > new Date() && (
           <Link to={`/session/${b.booking_id}`} className="text-sm font-medium px-4 py-2.5 rounded-full border border-brand-ink/20 text-brand-ink/80 hover:bg-brand-ink/5">
             Session details
@@ -305,6 +333,25 @@ function Appointments() {
   const [dialog, setDialog] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const reload = () => setReloadKey((k) => k + 1);
+  const [fb, setFb] = useState(null); // { responded: Set, reported: Map, reasons }
+  const [rating, setRating] = useState(null);   // booking being rated
+  const [reporting, setReporting] = useState(null); // booking being reported
+  const autoOpened = useRef(false);
+
+  useEffect(() => {
+    fetch(`${API_URL}/residents/me/session-feedback`, { headers: authHeader() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => d && setFb({ responded: new Set(d.responded), reported: new Map(d.reported.map((r) => [r.booking_id, r])), reasons: d.reasons }))
+      .catch(() => {});
+  }, [reloadKey]);
+
+  // Opened from the "How was your session?" notification: show the form once.
+  useEffect(() => {
+    if (autoOpened.current || !fb || !data || searchParams.get('feedback') !== '1' || !highlightId) return;
+    autoOpened.current = true;
+    const b = data.appointments.find((x) => x.booking_id === highlightId);
+    if (b && deriveStatus(b) === 'completed' && !fb.responded.has(b.booking_id)) setTimeout(() => setRating(b), 0);
+  }, [fb, data, searchParams, highlightId]);
 
   useEffect(() => {
     fetch(`${API_URL}/residents/me/appointments`, { headers: authHeader() })
@@ -399,7 +446,7 @@ function Appointments() {
             <h2 className="font-display text-lg font-semibold mb-3">{g.title} <span className="text-brand-ink/40 font-normal text-sm">({groups[g.key].length})</span></h2>
             <div className="space-y-3">
               {groups[g.key].map((b) => (
-                <AppointmentCard key={b.booking_id} b={b} highlighted={b.booking_id === highlightId} onPay={setPaying} onAction={onAction} onRefresh={reload} />
+                <AppointmentCard key={b.booking_id} b={b} highlighted={b.booking_id === highlightId} onPay={setPaying} onAction={onAction} onRefresh={reload} fb={fb} onFeedback={setRating} onReport={setReporting} />
               ))}
             </div>
           </section>
@@ -413,6 +460,24 @@ function Appointments() {
           paymentMode={data?.payment_mode}
           onClose={() => setPaying(null)}
           onPaid={(receipt) => { setPaying(null); setNotice(`Your appointment is officially confirmed!${receipt ? ` Reference: ${receipt}` : ''}`); reload(); }}
+        />
+      )}
+      {rating && (
+        <FeedbackModal
+          booking={rating}
+          psychologistName={rating.Psychologist?.User?.name || 'your psychologist'}
+          onClose={() => setRating(null)}
+          onDone={(skipped) => { const id = rating.booking_id; setFb((f) => (f ? { ...f, responded: new Set([...f.responded, id]) } : f)); setRating(null); setNotice(skipped ? "Okay — we won't ask again for this session." : 'Thank you! Your feedback was shared privately with the OpenUp team.'); reload(); }}
+          onReport={canReport(rating, deriveStatus(rating)) && !fb?.reported.has(rating.booking_id) ? () => { setReporting(rating); setRating(null); } : null}
+        />
+      )}
+      {reporting && (
+        <ReportModal
+          booking={reporting}
+          psychologistName={reporting.Psychologist?.User?.name || 'your psychologist'}
+          reasons={fb?.reasons || []}
+          onClose={() => setReporting(null)}
+          onDone={(ref) => { setReporting(null); setNotice(`Your report was submitted (reference ${ref}). The OpenUp team will review it confidentially.`); reload(); }}
         />
       )}
       <ConfirmDialog dialog={dialog} onClose={() => setDialog(null)} />

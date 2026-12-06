@@ -22,6 +22,10 @@ const groups = [
     item('Resources', '/admin/resources', '📚', 'bg-lime-400/20'),
     item('Announcements', '/admin/announcements', '📢', 'bg-orange-400/20'),
   ] },
+  { key: 'quality', label: 'Care Quality', items: [
+    item('Session Feedback', '/admin/session-feedback', '⭐', 'bg-yellow-400/20'),
+    item('Psychologist Reports', '/admin/psychologist-reports', '🚩', 'bg-red-400/20'),
+  ] },
   { key: 'platform', label: 'Platform Management', items: [
     item('Subscriptions & Funding', '/admin/subscriptions', '💳', 'bg-cyan-400/20'),
     item('AI Management', '/admin/ai-management', '🤖', 'bg-rose-400/20'),

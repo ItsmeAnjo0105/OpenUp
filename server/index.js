@@ -891,7 +891,7 @@ const phDateStr = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Manila'
 app.get('/psychologists', async (req, res) => {
   const { data, error } = await supabase
     .from('Psychologist')
-    .select('psychologist_id, user_id, license_no, is_verified, credentials, specialties, rating, session_price, profile_photo_url, years_experience, bio, consultation_types, User(name)')
+    .select('psychologist_id, user_id, license_no, is_verified, credentials, specialties, session_price, profile_photo_url, years_experience, bio, consultation_types, User(name)')
     .eq('is_verified', true)
     // session_price is set on the psychologist's own profile, not at signup --
     // a verified psychologist who hasn't set one yet isn't ready to be booked,
@@ -5221,6 +5221,12 @@ async function bufferConflict(psychologistId, iso, ignoreBookingId) {
 }
 
 // Super Admin Appointment Management -- see adminAppointments.js.
+// Private session ratings/feedback and psychologist reports (Super Admin only) -- see psychologistFeedback.js.
+require('./psychologistFeedback').createPsychologistFeedback({
+  supabase, app, requireAuth, requireRole, writeAudit,
+  sendNotifications: (rows) => sendNotifications(rows), sniffDocumentType: (b, n) => sniffDocumentType(b, n),
+});
+
 // Super Admin finances (subscription & session earnings, settings, reports) -- see finance.js.
 require('./finance').createFinance({ supabase, app, requireAuth, requireRole, writeAudit, fetchAllRows: (b) => fetchAllRows(b) });
 
@@ -5707,6 +5713,16 @@ app.post('/bookings/:id/complete', requireAuth, requireRole('psychologist'), asy
     .select('*, User(name), Payment(status, amount)');
   if (updateError) return res.status(500).json({ error: updateError.message });
   if (!data || data.length === 0) return res.status(409).json({ error: 'This session is already marked as completed' });
+  {
+    const b = data[0];
+    const { data: me } = await supabase.from('User').select('name').eq('user_id', req.user.user_id).maybeSingle();
+    await sendNotifications([{
+      user_id: b.resident_id, type: 'system', title: 'How was your session?',
+      body: `Your session with ${me?.name ? (/^dr\.?\s/i.test(me.name) ? me.name : `Dr. ${me.name}`) : 'your psychologist'} is complete. You can privately rate it, share feedback, or report a concern. Only the OpenUp admin team sees your answers.`,
+      link: `/appointments?id=${b.booking_id}&feedback=1`, read: false,
+    }]).catch(() => {});
+    emitBookingUpdated({ bookingId: b.booking_id });
+  }
   res.json(data[0]);
 });
 

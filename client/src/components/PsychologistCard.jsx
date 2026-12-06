@@ -1,4 +1,4 @@
-import { IconUser, IconStar, IconCircleCheck, IconMapPin, IconHeadphones, IconClock, IconCalendarEvent, IconArrowRight, IconMessageCircle2, IconCalendarTime } from '@tabler/icons-react';
+import { IconUser, IconCircleCheck, IconMapPin, IconHeadphones, IconClock, IconCalendarEvent, IconArrowRight, IconMessageCircle2, IconCalendarTime } from '@tabler/icons-react';
 import { formatSlotCompact } from '../utils/time';
 
 // Two separate things, never mixed:
@@ -106,13 +106,6 @@ function PsychologistCard({ psychologist, onBook, onMessage, onView }) {
         <button type="button" onClick={() => onView?.(psychologist)} className="self-center text-[11px] font-medium text-brand-primary/80 hover:text-brand-primary mt-0.5">View profile</button>
         {psychologist.credentials && (
           <p className="text-xs text-brand-ink/50 truncate">{psychologist.credentials}</p>
-        )}
-
-        {psychologist.rating != null && (
-          <span className="flex items-center justify-center gap-1 text-xs font-medium text-brand-ink/70 mt-1">
-            <IconStar size={13} fill="#E8A33D" color="#E8A33D" />
-            {Number(psychologist.rating).toFixed(1)}
-          </span>
         )}
 
         {visibleTags.length > 0 && (

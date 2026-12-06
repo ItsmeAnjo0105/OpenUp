@@ -103,10 +103,19 @@ function ConfirmDialog({ dialog, onClose }) {
         {dialog.details?.length > 0 && (
           <dl className="mt-4 rounded-2xl bg-brand-bg px-4 py-3 space-y-1.5 text-sm">
             {dialog.details.filter((d) => d && d.value != null && d.value !== '').map((d) => (
-              <div key={d.label} className="flex justify-between gap-4">
-                <dt className="text-brand-ink/55 shrink-0">{d.label}</dt>
-                <dd className="font-medium text-brand-ink text-right wrap-break-word min-w-0">{d.value}</dd>
-              </div>
+              // Long explanations go under their label (one row would squeeze them
+              // into a thin right-aligned column on phones); short values stay on one row.
+              String(d.value).length > 40 ? (
+                <div key={d.label} className="py-0.5">
+                  <dt className="text-brand-ink/55 text-xs font-medium">{d.label}</dt>
+                  <dd className="text-brand-ink mt-0.5 leading-relaxed wrap-break-word">{d.value}</dd>
+                </div>
+              ) : (
+                <div key={d.label} className="flex justify-between gap-4">
+                  <dt className="text-brand-ink/55 shrink-0">{d.label}</dt>
+                  <dd className="font-medium text-brand-ink text-right wrap-break-word min-w-0">{d.value}</dd>
+                </div>
+              )
             ))}
           </dl>
         )}

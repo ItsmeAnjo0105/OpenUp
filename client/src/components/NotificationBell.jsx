@@ -15,6 +15,9 @@ function NotificationBell() {
   const unread = useUnreadCount();
   const navigate = useNavigate();
   const boxRef = useRef(null);
+  // On phones the panel is placed under the header across the screen (it would
+  // run off the left edge if pinned to the bell); from sm up it hangs off the bell.
+  const [top, setTop] = useState(64);
 
   const load = useCallback(() => {
     fetch(`${API_URL}/notifications/center?status=all&limit=8`, { headers: authHeader() })
@@ -59,7 +62,7 @@ function NotificationBell() {
     <div className="relative" ref={boxRef}>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={(e) => { setTop(Math.round(e.currentTarget.getBoundingClientRect().bottom + 8)); setOpen((v) => !v); }}
         aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
         aria-expanded={open}
         className="relative w-9 h-9 rounded-full bg-brand-surface shadow-sm flex items-center justify-center text-brand-ink/60 hover:text-brand-primary hover:bg-brand-primary/5 transition-colors"
@@ -73,7 +76,7 @@ function NotificationBell() {
       </button>
 
       {open && (
-        <div role="dialog" aria-label="Notifications" className="absolute right-0 mt-2 w-[22rem] max-w-[calc(100vw-2rem)] bg-brand-surface rounded-2xl shadow-xl border border-brand-ink/8 z-50 overflow-hidden">
+        <div role="dialog" aria-label="Notifications" style={{ '--bell-top': `${top}px` }} className="fixed left-3 right-3 top-(--bell-top) sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-[22rem] bg-brand-surface rounded-2xl shadow-xl border border-brand-ink/8 z-50 overflow-hidden">
           <div className="flex items-center justify-between px-4 py-3 border-b border-brand-ink/8">
             <p className="font-semibold text-sm">Notifications {unread > 0 && <span className="text-brand-ink/50 font-normal">· {unread} unread</span>}</p>
             {unread > 0 && (
@@ -82,7 +85,7 @@ function NotificationBell() {
               </button>
             )}
           </div>
-          <div className="max-h-[26rem] overflow-y-auto">
+          <div className="max-h-[min(26rem,calc(100dvh-var(--bell-top)-7rem))] sm:max-h-[26rem] overflow-y-auto">
             {items === null ? (
               <p className="text-sm text-brand-ink/50 px-4 py-6 text-center">Loading…</p>
             ) : items.length === 0 ? (

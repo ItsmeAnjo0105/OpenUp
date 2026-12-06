@@ -2,6 +2,10 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { playHover, playClick } from '../utils/sound';
 import SidebarNav from './SidebarNav';
+import {
+  BarChart3, BookOpen, Bot, CalendarDays, CreditCard, Flag, Landmark, LayoutDashboard, Lock, Megaphone, MessageSquareQuote, Settings, ShieldCheck, Star, Stethoscope, Users, X,
+} from 'lucide-react';
+import logoMark from '../assets/openup-logo-mark.png';
 import { useT } from '../utils/i18n';
 
 // Grouped navigation. "Audit Logs" opens the audit tab of the Privacy page and
@@ -9,32 +13,32 @@ import { useT } from '../utils/i18n';
 const item = (label, path, icon, color, query) => ({ label, path, icon, color, query });
 const groups = [
   { key: 'main', label: 'Main', items: [
-    item('Dashboard', '/admin/dashboard', '🏠', 'bg-emerald-400/20'),
-    item('Appointments', '/admin/appointments', '📅', 'bg-teal-400/20'),
+    item('Dashboard', '/admin/dashboard', LayoutDashboard, 'bg-emerald-400/20'),
+    item('Appointments', '/admin/appointments', CalendarDays, 'bg-teal-400/20'),
   ] },
   { key: 'users', label: 'User Management', items: [
-    item('LGU Accounts', '/admin/lgu-accounts', '🏛️', 'bg-sky-400/20'),
-    item('Residents', '/admin/residents', '👥', 'bg-indigo-400/20'),
-    item('Psychologists', '/admin/psychologists', '🧑‍⚕️', 'bg-violet-400/20'),
+    item('LGU Accounts', '/admin/lgu-accounts', Landmark, 'bg-sky-400/20'),
+    item('Residents', '/admin/residents', Users, 'bg-indigo-400/20'),
+    item('Psychologists', '/admin/psychologists', Stethoscope, 'bg-violet-400/20'),
   ] },
   { key: 'content', label: 'Content', items: [
-    item('Testimonials', '/admin/community', '💬', 'bg-fuchsia-400/20'),
-    item('Resources', '/admin/resources', '📚', 'bg-lime-400/20'),
-    item('Announcements', '/admin/announcements', '📢', 'bg-orange-400/20'),
+    item('Testimonials', '/admin/community', MessageSquareQuote, 'bg-fuchsia-400/20'),
+    item('Resources', '/admin/resources', BookOpen, 'bg-lime-400/20'),
+    item('Announcements', '/admin/announcements', Megaphone, 'bg-orange-400/20'),
   ] },
   { key: 'quality', label: 'Care Quality', items: [
-    item('Session Feedback', '/admin/session-feedback', '⭐', 'bg-yellow-400/20'),
-    item('Psychologist Reports', '/admin/psychologist-reports', '🚩', 'bg-red-400/20'),
+    item('Session Feedback', '/admin/session-feedback', Star, 'bg-yellow-400/20'),
+    item('Psychologist Reports', '/admin/psychologist-reports', Flag, 'bg-red-400/20'),
   ] },
   { key: 'platform', label: 'Platform Management', items: [
-    item('Subscriptions & Funding', '/admin/subscriptions', '💳', 'bg-cyan-400/20'),
-    item('AI Management', '/admin/ai-management', '🤖', 'bg-rose-400/20'),
-    item('Reports', '/admin/reports', '📊', 'bg-amber-400/20'),
+    item('Subscriptions & Funding', '/admin/subscriptions', CreditCard, 'bg-cyan-400/20'),
+    item('AI Management', '/admin/ai-management', Bot, 'bg-rose-400/20'),
+    item('Reports', '/admin/reports', BarChart3, 'bg-amber-400/20'),
   ] },
   { key: 'security', label: 'Security & Settings', items: [
-    item('Privacy Management', '/admin/privacy', '🔒', 'bg-slate-400/20'),
-    item('Audit Logs', '/admin/privacy', '🛡️', 'bg-red-400/20', 'tab=audit'),
-    item('System Settings', '/admin/settings', '⚙️', 'bg-brand-ink/10'),
+    item('Privacy Management', '/admin/privacy', Lock, 'bg-slate-400/20'),
+    item('Audit Logs', '/admin/privacy', ShieldCheck, 'bg-red-400/20', 'tab=audit'),
+    item('System Settings', '/admin/settings', Settings, 'bg-brand-ink/10'),
   ] },
 ];
 // "Audit Logs" is the audit tab of the Privacy page; only one of the two lights up.
@@ -76,11 +80,8 @@ function AdminSidebar({ sidebarOpen, setSidebarOpen }) {
 
       <div className={`relative px-5 py-5 flex items-start justify-between shrink-0 ${collapsed ? 'px-3' : ''}`}>
         <Link to="/admin/dashboard" className="flex items-center gap-2.5 min-w-0">
-          <span
-            className="w-9 h-9 rounded-full flex items-center justify-center text-lg shrink-0"
-            style={{ background: 'linear-gradient(135deg, #5ED6A3, #2F5D50)' }}
-          >
-            💚
+          <span className="w-9 h-9 rounded-full overflow-hidden bg-white shrink-0 ring-1 ring-white/25 shadow-sm">
+            <img src={logoMark} alt="OpenUp" draggable="false" className="w-full h-full object-cover" />
           </span>
           {!collapsed && (
             <div className="min-w-0">
@@ -98,7 +99,7 @@ function AdminSidebar({ sidebarOpen, setSidebarOpen }) {
           {collapsed ? '»' : '«'}
         </button>
         <button onClick={() => setSidebarOpen(false)} className="md:hidden text-xl text-white/50 shrink-0">
-          ✕
+          <X size={18} aria-hidden="true" />
         </button>
       </div>
 

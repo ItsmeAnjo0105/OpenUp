@@ -3,22 +3,26 @@ import { Link } from 'react-router-dom';
 import { useMessageUnread } from '../utils/messageStream';
 import { playHover, playClick } from '../utils/sound';
 import SidebarNav from './SidebarNav';
+import {
+  BarChart3, CalendarClock, Inbox, LayoutDashboard, PenLine, Users, UsersRound, X,
+} from 'lucide-react';
+import logoMark from '../assets/openup-logo-mark.png';
 import { useT } from '../utils/i18n';
 
 const item = (label, path, icon, color) => ({ label, path, icon, color });
 const groups = [
   { key: 'main', label: 'Main', items: [
-    item('Dashboard', '/psychologist/dashboard', '🏠', 'bg-emerald-400/20'),
-    item('Schedule', '/psychologist/schedule', '📅', 'bg-cyan-400/20'),
+    item('Dashboard', '/psychologist/dashboard', LayoutDashboard, 'bg-emerald-400/20'),
+    item('Schedule', '/psychologist/schedule', CalendarClock, 'bg-cyan-400/20'),
   ] },
   { key: 'clients', label: 'Client Care', items: [
-    item('My Clients', '/psychologist/clients', '👥', 'bg-indigo-400/20'),
-    item('Resident Inquiries', '/psychologist/inquiries', '📨', 'bg-violet-400/20'),
-    item('Group Sessions', '/psychologist/group-sessions', '🧑‍🤝‍🧑', 'bg-teal-400/20'),
+    item('My Clients', '/psychologist/clients', Users, 'bg-indigo-400/20'),
+    item('Resident Inquiries', '/psychologist/inquiries', Inbox, 'bg-violet-400/20'),
+    item('Group Sessions', '/psychologist/group-sessions', UsersRound, 'bg-teal-400/20'),
   ] },
   { key: 'practice', label: 'Content & Reports', items: [
-    item('Wellness Articles', '/psychologist/resources', '✍️', 'bg-rose-400/20'),
-    item('Reports', '/psychologist/reports', '📊', 'bg-lime-400/20'),
+    item('Wellness Articles', '/psychologist/resources', PenLine, 'bg-rose-400/20'),
+    item('Reports', '/psychologist/reports', BarChart3, 'bg-lime-400/20'),
   ] },
 ];
 
@@ -57,11 +61,8 @@ function PsychologistSidebar({ sidebarOpen, setSidebarOpen }) {
 
       <div className={`relative px-5 py-5 flex items-start justify-between shrink-0 ${collapsed ? 'px-3' : ''}`}>
         <Link to="/psychologist/dashboard" className="flex items-center gap-2.5 min-w-0">
-          <span
-            className="w-9 h-9 rounded-full flex items-center justify-center text-lg shrink-0"
-            style={{ background: 'linear-gradient(135deg, #5ED6A3, #2F5D50)' }}
-          >
-            💚
+          <span className="w-9 h-9 rounded-full overflow-hidden bg-white shrink-0 ring-1 ring-white/25 shadow-sm">
+            <img src={logoMark} alt="OpenUp" draggable="false" className="w-full h-full object-cover" />
           </span>
           {!collapsed && (
             <div className="min-w-0">
@@ -79,7 +80,7 @@ function PsychologistSidebar({ sidebarOpen, setSidebarOpen }) {
           {collapsed ? '»' : '«'}
         </button>
         <button onClick={() => setSidebarOpen(false)} className="md:hidden text-xl text-white/50 shrink-0">
-          ✕
+          <X size={18} aria-hidden="true" />
         </button>
       </div>
 

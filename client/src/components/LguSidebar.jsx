@@ -2,6 +2,10 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { playHover, playClick } from '../utils/sound';
 import SidebarNav from './SidebarNav';
+import {
+  Activity, Bot, CreditCard, FileText, LayoutDashboard, Map as MapIcon, PiggyBank, Receipt, ShieldCheck, Stethoscope, TriangleAlert, Users, X,
+} from 'lucide-react';
+import logoMark from '../assets/openup-logo-mark.png';
 import { useT } from '../utils/i18n';
 
 const item = (label, path, icon, color) => ({ label, path, icon, color });
@@ -10,24 +14,24 @@ const isLguActive = (i, loc) => loc.pathname === i.path || (i.path === '/lgu/car
 
 const groups = [
   { key: 'main', label: 'Main', items: [
-    item('LGU Dashboard', '/lgu/dashboard', '🏠', 'bg-emerald-400/20'),
-    item('Mental Health Heatmap', '/lgu/heatmap', '🗺️', 'bg-sky-400/20'),
-    item('Barangay Risk Alerts', '/lgu/risk-alerts', '⚠️', 'bg-amber-400/20'),
-    item('Manage Barangay Residents', '/lgu/residents', '👥', 'bg-indigo-400/20'),
-    item('Accomplishment Report', '/lgu/report', '📄', 'bg-teal-400/20'),
+    item('LGU Dashboard', '/lgu/dashboard', LayoutDashboard, 'bg-emerald-400/20'),
+    item('Mental Health Heatmap', '/lgu/heatmap', MapIcon, 'bg-sky-400/20'),
+    item('Barangay Risk Alerts', '/lgu/risk-alerts', TriangleAlert, 'bg-amber-400/20'),
+    item('Manage Barangay Residents', '/lgu/residents', Users, 'bg-indigo-400/20'),
+    item('Accomplishment Report', '/lgu/report', FileText, 'bg-teal-400/20'),
   ] },
   { key: 'programs', label: 'Programs & Resources', items: [
-    item('Community Wellness Index', '/lgu/wellness-index', '📊', 'bg-lime-400/20'),
-    item('Psychologist Directory', '/lgu/psychologists', '🩺', 'bg-violet-400/20'),
+    item('Community Wellness Index', '/lgu/wellness-index', Activity, 'bg-lime-400/20'),
+    item('Psychologist Directory', '/lgu/psychologists', Stethoscope, 'bg-violet-400/20'),
   ] },
   { key: 'finance', label: 'Finance & Subscription', items: [
-    item('OpenUp Care Credits', '/lgu/care-credits', '💳', 'bg-cyan-400/20'),
-    item('Subscription', '/lgu/subscription', '🧾', 'bg-purple-400/20'),
-    item('Funding & Budget Analytics', '/lgu/funding', '💰', 'bg-yellow-400/20'),
+    item('OpenUp Care Credits', '/lgu/care-credits', CreditCard, 'bg-cyan-400/20'),
+    item('Subscription', '/lgu/subscription', Receipt, 'bg-purple-400/20'),
+    item('Funding & Budget Analytics', '/lgu/funding', PiggyBank, 'bg-yellow-400/20'),
   ] },
   { key: 'system', label: 'System & Governance', items: [
-    item('AI Effectiveness Tracker', '/lgu/ai-effectiveness', '🤖', 'bg-rose-400/20'),
-    item('Data Governance & Consent', '/lgu/data-governance', '🔒', 'bg-orange-400/20'),
+    item('AI Effectiveness Tracker', '/lgu/ai-effectiveness', Bot, 'bg-rose-400/20'),
+    item('Data Governance & Consent', '/lgu/data-governance', ShieldCheck, 'bg-orange-400/20'),
   ] },
 ];
 
@@ -63,11 +67,8 @@ function LguSidebar({ sidebarOpen, setSidebarOpen }) {
 
       <div className={`relative px-5 py-5 flex items-start justify-between shrink-0 ${collapsed ? 'px-3' : ''}`}>
         <Link to="/lgu/dashboard" className="flex items-center gap-2.5 min-w-0">
-          <span
-            className="w-9 h-9 rounded-full flex items-center justify-center text-lg shrink-0"
-            style={{ background: 'linear-gradient(135deg, #5ED6A3, #2F5D50)' }}
-          >
-            💚
+          <span className="w-9 h-9 rounded-full overflow-hidden bg-white shrink-0 ring-1 ring-white/25 shadow-sm">
+            <img src={logoMark} alt="OpenUp" draggable="false" className="w-full h-full object-cover" />
           </span>
           {!collapsed && (
             <div className="min-w-0">
@@ -85,7 +86,7 @@ function LguSidebar({ sidebarOpen, setSidebarOpen }) {
           {collapsed ? '»' : '«'}
         </button>
         <button onClick={() => setSidebarOpen(false)} className="md:hidden text-xl text-white/50 shrink-0">
-          ✕
+          <X size={18} aria-hidden="true" />
         </button>
       </div>
 

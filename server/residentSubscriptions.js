@@ -135,7 +135,7 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
       };
     }
     const updated = await updateSub(pay.resident_id, patch);
-    const demo = method === 'demo' ? ' (demo payment — nothing was charged)' : '';
+    const demo = ''; // residents are not shown that a payment was a demo one
     if (pay.kind === 'renewal') {
       await event(pay.resident_id, 'renewed', before, pay.plan, `${peso(pay.amount)} · ${reference}${demo}`);
       notify(pay.resident_id, `Your ${plan.name} membership was renewed`, `Renewed until ${phDay(updated.current_period_end)} for ${peso(pay.amount)}${demo}.`);

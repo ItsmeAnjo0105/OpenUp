@@ -3,27 +3,31 @@ import { Link } from 'react-router-dom';
 import { useMessageUnread } from '../utils/messageStream';
 import { playHover, playClick } from '../utils/sound';
 import SidebarNav from './SidebarNav';
+import {
+  BookOpen, CalendarCheck, ClipboardList, HeartHandshake, LayoutDashboard, MessageCircle, MessageSquareQuote, Mic, SmilePlus, Sprout, Users, X,
+} from 'lucide-react';
+import logoMark from '../assets/openup-logo-mark.png';
 import { useT } from '../utils/i18n';
 
 const item = (label, path, icon, color, tag) => ({ label, path, icon, color, tag });
 const groups = [
   { key: 'main', label: 'Main', items: [
-    item('Dashboard', '/dashboard', '🏠', 'bg-emerald-400/20'),
-    item('AI Crisis Companion', '/crisis-companion', '❤️', 'bg-rose-400/20', 'New'),
-    item('Messages', '/messages', '💬', 'bg-violet-400/20'),
+    item('Dashboard', '/dashboard', LayoutDashboard, 'bg-emerald-400/20'),
+    item('AI Crisis Companion', '/crisis-companion', HeartHandshake, 'bg-rose-400/20', 'New'),
+    item('Messages', '/messages', MessageCircle, 'bg-violet-400/20'),
   ] },
   { key: 'counseling', label: 'Counseling', items: [
-    item('Book Counseling', '/booking', '📅', 'bg-sky-400/20'),
-    item('Group Sessions', '/group-counseling', '👥', 'bg-indigo-400/20'),
+    item('Book Counseling', '/booking', CalendarCheck, 'bg-sky-400/20'),
+    item('Group Sessions', '/group-counseling', Users, 'bg-indigo-400/20'),
   ] },
   { key: 'wellness', label: 'Wellness Tools', items: [
-    item('Mood Tracker', '/mood-tracker', '📈', 'bg-teal-400/20'),
-    item('Mental Health Assessment', '/assessment', '📝', 'bg-amber-400/20'),
-    item('Voice Journal', '/voice-journal', '🎙️', 'bg-purple-400/20'),
+    item('Mood Tracker', '/mood-tracker', SmilePlus, 'bg-teal-400/20'),
+    item('Mental Health Assessment', '/assessment', ClipboardList, 'bg-amber-400/20'),
+    item('Voice Journal', '/voice-journal', Mic, 'bg-purple-400/20'),
   ] },
   { key: 'community', label: 'Community & Resources', items: [
-    item('Testimonials', '/community', '🌱', 'bg-lime-400/20'),
-    item('Resources', '/resources', '📚', 'bg-cyan-400/20'),
+    item('Testimonials', '/community', MessageSquareQuote, 'bg-lime-400/20'),
+    item('Resources', '/resources', BookOpen, 'bg-cyan-400/20'),
   ] },
 ];
 // Resource categories and articles keep "Resources" highlighted.
@@ -67,11 +71,8 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
 
       <div className={`relative px-5 py-5 flex items-start justify-between shrink-0 ${collapsed ? 'px-3' : ''}`}>
         <Link to="/dashboard" className="flex items-center gap-2.5 min-w-0">
-          <span
-            className="w-9 h-9 rounded-full flex items-center justify-center text-lg shrink-0"
-            style={{ background: 'linear-gradient(135deg, #5ED6A3, #2F5D50)' }}
-          >
-            💚
+          <span className="w-9 h-9 rounded-full overflow-hidden bg-white shrink-0 ring-1 ring-white/25 shadow-sm">
+            <img src={logoMark} alt="OpenUp" draggable="false" className="w-full h-full object-cover" />
           </span>
           {!collapsed && (
             <div className="min-w-0">
@@ -94,7 +95,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
           onClick={() => setSidebarOpen(false)}
           className="md:hidden text-xl text-white/50 shrink-0"
         >
-          ✕
+          <X size={18} aria-hidden="true" />
         </button>
       </div>
 
@@ -111,7 +112,7 @@ function Sidebar({ sidebarOpen, setSidebarOpen }) {
             className="rounded-2xl p-3.5"
             style={{ background: 'linear-gradient(135deg, rgba(94,214,163,0.16), rgba(94,214,163,0.04))' }}
           >
-            <p className="text-sm font-semibold flex items-center gap-1.5">🌿 {t('You are not alone.')}</p>
+            <p className="text-sm font-semibold flex items-center gap-1.5"><Sprout size={16} aria-hidden="true" className="text-emerald-300" /> {t('You are not alone.')}</p>
             <p className="text-xs text-white/60 mt-0.5">{t('Support is always within reach.')}</p>
           </div>
         </div>

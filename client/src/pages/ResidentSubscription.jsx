@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  IconDiamond, IconCheck, IconLoader2, IconSparkles, IconCrown, IconLeaf, IconInfoCircle,
+  IconDiamond, IconCheck, IconLoader2, IconSparkles, IconCrown, IconLeaf,
   IconHeartHandshake, IconCreditCard, IconHistory, IconReceipt, IconAlertTriangle, IconBuildingCommunity,
   IconMessageCircle2, IconRefresh, IconShieldCheck,
 } from '@tabler/icons-react';
@@ -153,18 +153,15 @@ function DemoCheckout({ checkout, plan, views, onClose, onDone }) {
     } catch (e) { setError(e.message); setBusy(''); }
   };
   return (
-    <Modal onClose={() => !busy && onClose()} label="Demo payment">
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-800"><IconInfoCircle size={13} /> DEMO MODE — nothing is charged</span>
-      <h2 className="font-display text-xl font-semibold mt-3">Payment</h2>
+    <Modal onClose={() => !busy && onClose()} label="Payment">
+      <h2 className="font-display text-xl font-semibold">Payment</h2>
       <p className="text-sm text-brand-ink/60 mt-1">{views[plan].name} · {checkout.kind === 'upgrade' ? 'upgrade for the rest of this month' : '1 month'}</p>
       <p className="mt-4 font-display text-3xl font-semibold">{peso(checkout.amount)}</p>
-      <p className="mt-3 text-xs text-brand-ink/55">Real payments (card, GCash, Maya through PayMongo) will be switched on after approval. In this demo you can test a successful or a failed payment.</p>
       {error && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
       <div className="mt-5 grid gap-2">
         <button type="button" onClick={() => pay('success')} disabled={!!busy} className="inline-flex items-center justify-center gap-1.5 rounded-full bg-brand-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-primary-dark disabled:opacity-50">
-          {busy === 'success' ? <IconLoader2 size={15} className="animate-spin" /> : <IconCreditCard size={16} />} Pay {peso(checkout.amount)} (demo)
+          {busy === 'success' ? <IconLoader2 size={15} className="animate-spin" /> : <IconCreditCard size={16} />} Pay {peso(checkout.amount)}
         </button>
-        <button type="button" onClick={() => pay('fail')} disabled={!!busy} className="rounded-full border border-brand-ink/15 px-5 py-2.5 text-sm font-medium hover:bg-brand-ink/5 disabled:opacity-50">Simulate a failed payment</button>
         <button type="button" onClick={onClose} disabled={!!busy} className="text-sm text-brand-ink/55 hover:text-brand-ink py-1.5">Cancel</button>
       </div>
     </Modal>
@@ -406,7 +403,7 @@ function ResidentSubscription({ embedded = false }) {
                       <li key={p.payment_id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
                         <span>
                           <span className="font-medium">{PV[p.plan].name}</span> · {KIND_LABEL[p.kind]}
-                          <span className="block text-xs text-brand-ink/50">{fShort(p.paid_at || p.created_at)}{p.reference ? ` · ${p.reference}` : ''}{p.payment_method === 'demo' ? ' · demo' : ''}{p.failure_reason ? ` · ${p.failure_reason}` : ''}</span>
+                          <span className="block text-xs text-brand-ink/50">{fShort(p.paid_at || p.created_at)}{p.reference ? ` · ${p.reference}` : ''}{p.failure_reason ? ` · ${p.failure_reason}` : ''}</span>
                         </span>
                         <span className="text-right">
                           <span className="font-semibold tabular-nums">{peso(p.amount)}</span>

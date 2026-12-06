@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { IconHistory, IconPlus, IconTrash, IconX, IconInfoCircle, IconArrowUpRight, IconSearch, IconStethoscope, IconLifebuoy } from '@tabler/icons-react';
+import { IconHistory, IconPlus, IconTrash, IconX, IconInfoCircle, IconArrowUpRight, IconSearch, IconStethoscope, IconLifebuoy, IconDotsVertical, IconArrowDown, IconSend2, IconSparkles } from '@tabler/icons-react';
 import ConnectPsychologistModal from '../components/companion/ConnectPsychologistModal';
 import SupportOptions from '../components/companion/SupportOptions';
 import { confirmAction } from '../utils/confirm';
@@ -119,20 +119,73 @@ function CrisisCompanion() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [chipsOpen, setChipsOpen] = useState(false);
+  const [suggestOpen, setSuggestOpen] = useState(true);   // quick replies row (collapses after the first message)
+  const [menuOpen, setMenuOpen] = useState(false);         // phone header "⋯" menu
+  const [bannerHiddenFor, setBannerHiddenFor] = useState(''); // "<conversation>:<risk>" the banner was closed for
+  const [newBelow, setNewBelow] = useState(false);         // a new message arrived while reading older ones
+  const [boxHeight, setBoxHeight] = useState(null);        // chat height fitted to the visible screen
   const scrollRef = useRef(null);
+  const boxRef = useRef(null);
+  const inputRef = useRef(null);
   const stickToBottom = useRef(true);
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
 
+  // The chat fills exactly the VISIBLE screen below the app header: it follows
+  // the browser's visual viewport, so a phone keyboard or a collapsing toolbar
+  // never hides the composer, and the page itself never has to scroll.
+  useEffect(() => {
+    const fit = () => {
+      const el = boxRef.current;
+      if (!el) return;
+      const vv = window.visualViewport;
+      const visible = vv ? vv.height + vv.offsetTop : window.innerHeight;
+      const top = el.getBoundingClientRect().top;
+      const main = el.closest('main');
+      const padBottom = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 16;
+      setBoxHeight(Math.max(320, Math.floor(visible - Math.max(0, top) - padBottom - 2)));
+    };
+    fit();
+    const vv = window.visualViewport;
+    window.addEventListener('resize', fit);
+    vv?.addEventListener('resize', fit);
+    vv?.addEventListener('scroll', fit);
+    const id = setTimeout(fit, 300);
+    return () => { window.removeEventListener('resize', fit); vv?.removeEventListener('resize', fit); vv?.removeEventListener('scroll', fit); clearTimeout(id); };
+  }, []);
+
   // Follow new messages only while the reader is already at the bottom (or
-  // just sent something), so scrolling up to reread isn't interrupted.
+  // just sent something), so scrolling up to reread isn't interrupted; then a
+  // "Scroll to latest" pill appears instead.
   const onScroll = () => {
     const el = scrollRef.current;
-    if (el) stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (!el) return;
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (stickToBottom.current) setNewBelow(false);
+  };
+  const scrollToLatest = (smooth = true) => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    stickToBottom.current = true;
+    setNewBelow(false);
   };
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && stickToBottom.current) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (!el) return undefined;
+    if (stickToBottom.current) {
+      const id = requestAnimationFrame(() => el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }));
+      return () => cancelAnimationFrame(id);
+    }
+    const id = setTimeout(() => setNewBelow(true), 0);
+    return () => clearTimeout(id);
   }, [messages, sending]);
+
+  // The composer grows with the text (up to ~5 lines).
+  useEffect(() => {
+    const ta = inputRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight, 132)}px`;
+  }, [input]);
 
   // null = not set up on the server (treated as allowed); true/false otherwise.
   useEffect(() => {
@@ -183,6 +236,7 @@ function CrisisCompanion() {
     const newMessages = [...messages, { role: 'user', content: text }];
     stickToBottom.current = true;
     setMessages(newMessages);
+    setSuggestOpen(false);
     if (fromInput) setInput('');
     setSending(true);
 
@@ -243,6 +297,7 @@ function CrisisCompanion() {
     setMessages([GREETING]);
     setConversationId(null);
     resetState();
+    setSuggestOpen(true);
   };
 
   const loadConversations = () => {
@@ -270,6 +325,7 @@ function CrisisCompanion() {
       setConversationId(id);
       resetState();
       setRisk(data.some((m) => m.crisis_detected) ? 'concern' : 'none');
+      setSuggestOpen(!data.some((m) => m.role === 'user'));
     } catch {
       setHistoryError('Could not reach the server.');
     } finally {
@@ -349,9 +405,24 @@ function CrisisCompanion() {
     </>
   );
 
+  // Support banner: closable (stays closed for this conversation and level).
+  // A NEW critical situation shows it again; a closed critical banner leaves a
+  // small "Safety info" pill so emergency help is always one tap away.
+  const bannerKey = `${conversationId || 'new'}:${risk}`;
+  const bannerVisible = (risk !== 'none' || supportOpen) && (bannerHiddenFor !== bannerKey || supportOpen);
+  const closeBanner = () => { setBannerHiddenFor(bannerKey); setSupportOpen(false); };
+  const userTurns = messages.filter((m) => m.role === 'user').length;
+  const showRating = userTurns >= 3 && !sending;
+
+  const iconBtn = 'interactive inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold';
+
   return (
     <Layout>
-      <div className="max-w-6xl mx-auto flex gap-4 h-[calc(100dvh-7.5rem)] min-h-[520px]">
+      <div
+        ref={boxRef}
+        style={boxHeight ? { height: boxHeight } : undefined}
+        className="max-w-6xl mx-auto flex gap-4 h-[calc(100dvh-6rem)] -mx-1 sm:mx-auto"
+      >
         {/* Past conversations (desktop) */}
         <aside className="hidden lg:flex flex-col w-64 shrink-0 bg-brand-surface rounded-2xl shadow-sm p-3 min-h-0" aria-label="Your conversations">
           <button onClick={startNewConversation} className="interactive w-full inline-flex items-center justify-center gap-1.5 text-sm font-semibold py-2.5 rounded-full bg-brand-primary text-white mb-3">
@@ -362,39 +433,59 @@ function CrisisCompanion() {
           <p className="text-[11px] text-brand-ink/40 px-1 mt-2">Only you can see these.</p>
         </aside>
 
-        {/* Chat */}
-        <section className="flex-1 min-w-0 flex flex-col bg-brand-surface rounded-2xl shadow-sm overflow-hidden" aria-label="AI Crisis Companion chat">
-          <header className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-brand-ink/10">
+        {/* Chat: header, messages (the only part that scrolls) and composer */}
+        <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-brand-surface rounded-2xl shadow-sm overflow-hidden" aria-label="AI Crisis Companion chat">
+          <header className="shrink-0 flex items-center justify-between gap-2 px-3 sm:px-5 py-2 sm:py-3 border-b border-brand-ink/10">
             <div className="min-w-0">
-              <h1 className="font-display text-lg sm:text-xl font-semibold leading-tight">AI Crisis Companion</h1>
-              <p className="text-[11px] text-brand-ink/50 flex items-center gap-1"><IconInfoCircle size={12} /> An AI, not a licensed psychologist · not for emergencies · only you can read this</p>
+              <h1 className="font-display text-base sm:text-xl font-semibold leading-tight truncate"><span className="sm:hidden">AI Companion</span><span className="hidden sm:inline">AI Crisis Companion</span></h1>
+              <p className="hidden sm:flex text-[11px] text-brand-ink/50 items-center gap-1"><IconInfoCircle size={12} /> An AI, not a licensed psychologist · not for emergencies · only you can read this</p>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              <button onClick={() => setConnectOpen(true)} className="interactive inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-full bg-brand-primary text-white">
-                <IconStethoscope size={15} /> Connect to Psychologist
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button onClick={() => setConnectOpen(true)} aria-label="Connect to Psychologist" title="Connect to Psychologist"
+                className={`${iconBtn} bg-brand-primary text-white h-9 px-3`}>
+                <IconStethoscope size={16} /><span className="hidden sm:inline">Connect to Psychologist</span><span className="sm:hidden">Psychologist</span>
               </button>
-              <button onClick={() => setSupportOpen((v) => !v)} aria-expanded={supportOpen} className="interactive inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-full border border-red-200 text-red-700 bg-red-50">
-                <IconLifebuoy size={15} /> Get help now
+              <button onClick={() => { setSupportOpen(true); setBannerHiddenFor(''); }} aria-label="Get help now" title="Get help now"
+                className={`${iconBtn} h-9 w-9 sm:w-auto sm:px-3 border border-red-200 text-red-700 bg-red-50`}>
+                <IconLifebuoy size={16} /><span className="hidden sm:inline">Get help now</span>
               </button>
-              <button onClick={() => { loadConversations(); setHistoryOpen(true); }} className="interactive lg:hidden inline-flex items-center gap-1 text-xs font-medium px-3 py-2 rounded-full border border-brand-ink/20"><IconHistory size={14} /> History</button>
-              <button onClick={startNewConversation} className="interactive lg:hidden inline-flex items-center gap-1 text-xs font-medium px-3 py-2 rounded-full border border-brand-ink/20"><IconPlus size={14} /> New</button>
+              {/* History / New chat: separate on desktop, in a menu on phones */}
+              <div className="relative lg:hidden">
+                <button onClick={() => setMenuOpen((v) => !v)} aria-label="More options" aria-expanded={menuOpen} className={`${iconBtn} h-9 w-9 border border-brand-ink/15 text-brand-ink/70`}>
+                  <IconDotsVertical size={17} />
+                </button>
+                {menuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-20" onClick={() => setMenuOpen(false)} />
+                    <div role="menu" className="absolute right-0 top-11 z-30 w-52 rounded-2xl bg-brand-surface shadow-lg border border-brand-ink/10 py-1.5 text-sm">
+                      <button role="menuitem" onClick={() => { setMenuOpen(false); startNewConversation(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-brand-ink/5 text-left"><IconPlus size={16} /> New chat</button>
+                      <button role="menuitem" onClick={() => { setMenuOpen(false); loadConversations(); setHistoryOpen(true); }} className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-brand-ink/5 text-left"><IconHistory size={16} /> Conversation history</button>
+                      <Link role="menuitem" to="/privacy-settings" className="w-full flex items-center gap-2.5 px-3.5 py-2.5 hover:bg-brand-ink/5 text-left"><IconInfoCircle size={16} /> Privacy &amp; AI info</Link>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           </header>
 
-          {/* Urgent support: opens by itself when the companion detects immediate danger. */}
-          {(risk !== 'none' || supportOpen) && (
-            <div className={`border-b px-4 sm:px-5 py-3 ${risk === 'critical' ? 'bg-red-50 border-red-200' : 'bg-purple-50/70 border-purple-200'}`} role={risk === 'critical' ? 'alert' : undefined}>
-              <div className="flex items-start justify-between gap-3">
-                <p className={`text-sm ${risk === 'critical' ? 'text-red-900 font-medium' : 'text-purple-950'}`}>
+          {/* Support banner (compact, closable) */}
+          {bannerVisible && (
+            <div className={`shrink-0 mx-2 sm:mx-4 mt-2 rounded-2xl border px-3 py-2 ${risk === 'critical' ? 'bg-red-50 border-red-200' : 'bg-purple-50 border-purple-200/70'}`} role={risk === 'critical' ? 'alert' : 'status'}>
+              <div className="flex items-start gap-2">
+                <p className={`flex-1 min-w-0 text-[13px] leading-snug ${risk === 'critical' ? 'text-red-900 font-medium' : 'text-purple-950'}`}>
                   {risk === 'critical'
-                    ? 'Your safety matters most right now. Please call 911 or the NCMH Crisis Hotline 1553, or connect to a psychologist who is online.'
-                    : risk === 'concern' ? 'It sounds like you are going through something hard. You don\'t have to handle it alone — a psychologist or someone you trust can help.'
+                    ? 'Your safety matters most right now. Call 911 or NCMH 1553, or connect to a psychologist who is online.'
+                    : risk === 'concern' ? 'It sounds like you are going through something hard. A psychologist or someone you trust can help.'
                       : 'Support you can reach right now:'}
+                  {' '}
+                  <button type="button" onClick={() => setSupportOpen((v) => !v)} className="font-semibold underline whitespace-nowrap">{supportOpen ? 'Hide options' : 'Show options'}</button>
                 </p>
-                <button type="button" onClick={() => setSupportOpen((v) => !v)} className="text-xs font-medium underline shrink-0">{supportOpen ? 'Hide' : 'Show options'}</button>
+                <button type="button" onClick={closeBanner} aria-label="Close this message" className="shrink-0 -mr-1 -mt-0.5 w-7 h-7 rounded-full flex items-center justify-center text-brand-ink/50 hover:bg-black/5">
+                  <IconX size={16} />
+                </button>
               </div>
               {autoAlerts.length > 0 && (
-                <ul className="mt-2 space-y-0.5 text-xs">
+                <ul className="mt-1.5 space-y-0.5 text-xs">
                   {autoAlerts.map((a) => (
                     <li key={a.name} className={a.status === 'sent' ? 'text-emerald-800' : 'text-red-700'}>
                       {a.status === 'sent' ? `As you set up, we emailed ${a.name} that you may need support.` : `We tried to notify ${a.name} but it was not sent${a.error ? `: ${a.error}` : '.'}`}
@@ -403,107 +494,128 @@ function CrisisCompanion() {
                 </ul>
               )}
               {supportOpen && (
-                <div className="mt-3 grid gap-3 md:grid-cols-[1fr_1fr] max-h-[42vh] overflow-y-auto">
+                <div className="mt-2 grid gap-2 md:grid-cols-2 max-h-[45vh] overflow-y-auto">
                   <div>
-                    <button onClick={() => setConnectOpen(true)} className="w-full inline-flex items-center justify-center gap-2 text-sm font-semibold py-2.5 rounded-full bg-brand-primary text-white mb-3"><IconStethoscope size={16} /> Connect to a psychologist online</button>
-                    <p className="text-xs text-brand-ink/55">The AI Companion can listen, but it can&apos;t keep you safe in an emergency. People can.</p>
+                    <button onClick={() => setConnectOpen(true)} className="w-full inline-flex items-center justify-center gap-2 text-sm font-semibold py-2 rounded-full bg-brand-primary text-white"><IconStethoscope size={16} /> Connect to a psychologist online</button>
+                    <p className="text-xs text-brand-ink/55 mt-1.5">The AI Companion can listen, but it can&apos;t keep you safe in an emergency. People can.</p>
                   </div>
                   <SupportOptions incidentId={incidentId} compact />
                 </div>
               )}
             </div>
           )}
+          {/* A closed urgent banner leaves a one-tap way back to emergency help. */}
+          {!bannerVisible && risk === 'critical' && (
+            <button type="button" onClick={() => { setBannerHiddenFor(''); setSupportOpen(true); }} className="shrink-0 self-start mx-2 sm:mx-4 mt-2 inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full bg-red-50 text-red-700 border border-red-200">
+              <IconLifebuoy size={14} /> Safety info &amp; hotlines
+            </button>
+          )}
 
-          <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto chat-scroll px-3 sm:px-6 py-4 space-y-3 min-h-0" aria-live="polite">
-            {loadingConversation && <p className="text-xs text-brand-ink/45 text-center">Loading conversation…</p>}
-            {messages.map((m, i) => (
-              <div key={i} className={`flex items-end gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                {m.role === 'assistant' && (
-                  <span className="w-7 h-7 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center text-sm shrink-0" aria-hidden="true">💚</span>
-                )}
-                <div className={`max-w-[85%] sm:max-w-[72%] px-4 py-2.5 rounded-2xl text-[15px] leading-relaxed break-words space-y-1.5 ${
-                  m.role === 'user' ? 'bg-brand-primary text-white rounded-br-md' : `bg-brand-bg text-brand-ink/85 rounded-bl-md ${m.risk === 'critical' ? 'ring-2 ring-red-300' : ''}`
-                }`}>
-                  <span className="sr-only">{m.role === 'user' ? 'You said:' : 'Companion said:'}</span>
-                  {m.role === 'assistant' ? formatCompanionMessage(m.content) : m.content}
-                  {m.role === 'assistant' && m.checked?.length > 0 && (
-                    <p className="flex items-center gap-1 text-[11px] text-brand-ink/45 pt-1">
-                      <IconSearch size={12} className="shrink-0" />
-                      Checked {m.checked.map((k) => CHECKED_LABEL[k] || 'your records').join(', ')}
-                    </p>
+          {/* Messages: the only scrolling part */}
+          <div className="relative flex-1 min-h-0">
+            <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto overscroll-contain chat-scroll px-2.5 sm:px-6 py-3 space-y-2.5" aria-live="polite">
+              {loadingConversation && <p className="text-xs text-brand-ink/45 text-center">Loading conversation…</p>}
+              {messages.map((m, i) => (
+                <div key={i} className={`flex items-end gap-1.5 sm:gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  {m.role === 'assistant' && (
+                    <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-brand-primary/10 text-brand-primary hidden min-[380px]:flex items-center justify-center text-xs sm:text-sm shrink-0" aria-hidden="true">💚</span>
                   )}
+                  <div className={`max-w-[86%] sm:max-w-[72%] px-3.5 py-2 rounded-2xl text-[15px] leading-relaxed break-words space-y-1.5 ${
+                    m.role === 'user' ? 'bg-brand-primary text-white rounded-br-md' : `bg-brand-bg text-brand-ink/85 rounded-bl-md ${m.risk === 'critical' ? 'ring-2 ring-red-300' : ''}`
+                  }`}>
+                    <span className="sr-only">{m.role === 'user' ? 'You said:' : 'Companion said:'}</span>
+                    {m.role === 'assistant' ? formatCompanionMessage(m.content) : m.content}
+                    {m.role === 'assistant' && m.checked?.length > 0 && (
+                      <p className="flex items-center gap-1 text-[11px] text-brand-ink/45 pt-1">
+                        <IconSearch size={12} className="shrink-0" />
+                        Checked {m.checked.map((k) => CHECKED_LABEL[k] || 'your records').join(', ')}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
-            {sending && (
-              <div className="flex items-end gap-2 justify-start" role="status">
-                <span className="w-7 h-7 rounded-full bg-brand-primary/10 text-brand-primary flex items-center justify-center text-sm shrink-0">💚</span>
-                <div className="px-4 py-3 rounded-2xl rounded-bl-md bg-brand-bg text-sm text-brand-ink/55 flex items-center gap-2">
-                  <span className="flex gap-1" aria-hidden="true">
-                    <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.3s]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.15s]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce" />
+              ))}
+              {sending && (
+                <div className="flex items-end gap-2 justify-start" role="status">
+                  <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-brand-primary/10 text-brand-primary hidden min-[380px]:flex items-center justify-center text-xs sm:text-sm shrink-0">💚</span>
+                  <div className="px-4 py-2.5 rounded-2xl rounded-bl-md bg-brand-bg text-sm text-brand-ink/55 flex items-center gap-2">
+                    <span className="flex gap-1" aria-hidden="true">
+                      <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.3s]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce [animation-delay:-0.15s]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-brand-primary/60 animate-bounce" />
+                    </span>
+                    {RECORDS_HINT.test(messages[messages.length - 1]?.content || '') ? 'Checking your records…' : 'Thinking…'}
+                  </div>
+                </div>
+              )}
+              {/* Optional feedback, at the end of the conversation -- never in the way of typing. */}
+              {showRating && (
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-2 text-xs text-brand-ink/50">
+                  <span>{ratingSubmitted ? 'Thanks for your feedback.' : 'Was this conversation helpful?'}</span>
+                  <span className="flex">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button key={star} type="button" disabled={ratingSubmitted} onClick={() => submitRating(star)} className="text-base leading-none px-0.5 disabled:cursor-default" aria-label={`Rate ${star} out of 5`}>
+                        {rating != null && star <= rating ? '★' : '☆'}
+                      </button>
+                    ))}
                   </span>
-                  {RECORDS_HINT.test(messages[messages.length - 1]?.content || '') ? 'Checking your records…' : 'Thinking…'}
                 </div>
-              </div>
+              )}
+            </div>
+            {newBelow && (
+              <button type="button" onClick={() => scrollToLatest()} className="absolute bottom-2 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-full bg-brand-primary text-white shadow-lg">
+                <IconArrowDown size={14} /> Scroll to latest
+              </button>
             )}
           </div>
 
-          {/* Input area: always visible */}
-          <div className="border-t border-brand-ink/10 px-3 sm:px-5 pt-2.5 pb-3 bg-brand-surface">
-            {messages.length > 2 && (
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <p className="text-[11px] text-brand-ink/50">{ratingSubmitted ? 'Thanks for letting us know.' : 'How helpful has this conversation been?'}</p>
-                <div className="flex gap-0.5">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button key={star} type="button" disabled={ratingSubmitted} onClick={() => submitRating(star)} className="text-base leading-none disabled:cursor-default px-0.5" aria-label={`Rate ${star} out of 5`}>
-                      {rating != null && star <= rating ? '★' : '☆'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="flex items-center gap-1.5 mb-2 overflow-x-auto pb-1 chat-scroll">
-              {PREFERENCES.map((p) => (
-                <button key={p.value} type="button" onClick={() => handlePreference(p)} disabled={sending} title={`Send: "${p.message}"`}
-                  className={`interactive shrink-0 text-[11px] font-medium px-3 py-1.5 rounded-full border whitespace-nowrap disabled:opacity-50 ${preference === p.value ? 'bg-brand-primary text-white border-brand-primary' : 'border-brand-ink/15 text-brand-ink/60'}`}>
-                  {p.label}
-                </button>
-              ))}
-              <button type="button" onClick={() => setChipsOpen((v) => !v)} aria-expanded={chipsOpen} className="shrink-0 text-[11px] font-medium px-3 py-1.5 rounded-full text-brand-primary">{chipsOpen ? 'Fewer' : 'Ask about my OpenUp…'}</button>
-            </div>
-            {chipsOpen && (
-              <div className="flex flex-wrap gap-1.5 mb-2" aria-label="Suggested questions">
-                {QUICK_QUESTIONS.map((q) => (
+          {/* Composer: always visible at the bottom */}
+          <div className="shrink-0 border-t border-brand-ink/10 px-2.5 sm:px-5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-brand-surface">
+            {suggestOpen && (
+              <div className="flex items-center gap-1.5 mb-2 overflow-x-auto no-scrollbar -mx-0.5 px-0.5" aria-label="Suggestions">
+                {PREFERENCES.map((p) => (
+                  <button key={p.value} type="button" onClick={() => handlePreference(p)} disabled={sending} title={`Send: "${p.message}"`}
+                    className={`interactive shrink-0 text-[12px] font-medium px-3 py-1.5 rounded-full border whitespace-nowrap disabled:opacity-50 ${preference === p.value ? 'bg-brand-primary text-white border-brand-primary' : 'border-brand-ink/15 text-brand-ink/70'}`}>
+                    {p.label}
+                  </button>
+                ))}
+                {(chipsOpen ? QUICK_QUESTIONS : []).map((q) => (
                   <button key={q.label} type="button" disabled={sending}
                     onClick={() => { playClick(); if (q.preference) setPreference(q.preference); sendMessage(q.message, q.preference || preference, false); }}
-                    className="interactive text-[11px] font-medium px-3 py-1.5 rounded-full bg-brand-primary/8 text-brand-primary border border-brand-primary/15 hover:bg-brand-primary/15 disabled:opacity-50">
+                    className="interactive shrink-0 text-[12px] font-medium px-3 py-1.5 rounded-full bg-brand-primary/8 text-brand-primary border border-brand-primary/15 whitespace-nowrap disabled:opacity-50">
                     {q.label}
                   </button>
                 ))}
+                <button type="button" onClick={() => setChipsOpen((v) => !v)} aria-expanded={chipsOpen} className="shrink-0 text-[12px] font-medium px-2.5 py-1.5 rounded-full text-brand-primary whitespace-nowrap">{chipsOpen ? 'Fewer' : 'About my OpenUp…'}</button>
               </div>
             )}
-            <form onSubmit={handleSend} className="flex gap-2">
+            <form onSubmit={handleSend} className="flex items-end gap-1.5 sm:gap-2">
+              <button type="button" onClick={() => setSuggestOpen((v) => !v)} aria-label={suggestOpen ? 'Hide suggestions' : 'Show suggestions'} aria-pressed={suggestOpen}
+                className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center border ${suggestOpen ? 'border-brand-primary text-brand-primary bg-brand-primary/5' : 'border-brand-ink/15 text-brand-ink/55'}`}>
+                <IconSparkles size={18} />
+              </button>
               <textarea
+                ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) handleSend(e); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && window.innerWidth >= 640) handleSend(e); }}
+                onFocus={() => setTimeout(() => scrollToLatest(false), 250)}
                 rows={1}
                 aria-label="Message the companion"
-                placeholder="Type how you're feeling, or ask about your OpenUp…"
-                className="flex-1 resize-none max-h-32 border border-brand-ink/15 rounded-2xl px-4 py-2.5 text-[15px] bg-brand-surface focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                placeholder="Message the companion…"
+                className="flex-1 min-w-0 resize-none border border-brand-ink/15 rounded-3xl px-4 py-2.5 text-[16px] sm:text-[15px] leading-snug bg-brand-surface focus:outline-none focus:ring-2 focus:ring-brand-primary"
               />
-              <button type="submit" disabled={sending || !input.trim()} className="self-end bg-brand-primary text-white px-5 py-2.5 rounded-full font-medium hover:bg-brand-primary-dark disabled:opacity-50">Send</button>
+              <button type="submit" disabled={sending || !input.trim()} aria-label="Send" className="shrink-0 h-10 w-10 sm:w-auto sm:px-5 rounded-full bg-brand-primary text-white font-medium flex items-center justify-center gap-1.5 hover:bg-brand-primary-dark disabled:opacity-50">
+                <IconSend2 size={17} /><span className="hidden sm:inline">Send</span>
+              </button>
             </form>
-            <p className="text-[10px] text-brand-ink/40 mt-1.5">The AI Companion can make mistakes and doesn&apos;t replace counseling or emergency services. In an emergency, call 911. <Link to="/privacy-settings" className="underline">Privacy</Link></p>
+            <p className="text-[10px] text-brand-ink/40 mt-1 text-center sm:text-left truncate"><span className="sm:hidden">AI can make mistakes · Emergency: call 911</span><span className="hidden sm:inline">AI can make mistakes and doesn&apos;t replace counseling. In an emergency, call 911.</span></p>
           </div>
         </section>
       </div>
 
       {historyOpen && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:px-4 sm:py-8" onClick={() => setHistoryOpen(false)}>
-          <div className="bg-brand-surface rounded-t-3xl sm:rounded-2xl shadow-sm p-5 w-full sm:max-w-md max-h-[80vh] overflow-y-auto chat-scroll" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-brand-surface rounded-t-3xl sm:rounded-2xl shadow-sm p-5 w-full sm:max-w-md max-h-[80vh] overflow-y-auto chat-scroll pb-[max(1.25rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-3">
               <p className="font-display text-lg font-semibold">Your conversations</p>
               <button onClick={() => setHistoryOpen(false)} className="text-brand-ink/40 hover:text-brand-ink/70" aria-label="Close"><IconX size={18} /></button>

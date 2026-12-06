@@ -476,3 +476,7 @@ html.app-shell body {
 :root[data-theme="dark"] .shadow-lg { --tw-shadow-color: rgb(0 0 0 / 0.45); }
 :root[data-theme="dark"] img:not([src$=".svg"]) { filter: brightness(0.92); }
 html[data-theme] body { transition: background-color 0.2s ease, color 0.2s ease; }
+
+/* Horizontally scrollable chip rows (e.g. AI Companion suggestions) without a visible scrollbar. */
+.no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

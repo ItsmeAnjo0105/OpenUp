@@ -26,7 +26,7 @@ function PsychologistLayout({ children }) {
         <div className="fixed inset-0 bg-black/40 z-40 md:hidden" onClick={() => setSidebarOpen(false)} />
       )}
 
-      <main className="flex-1 px-4 sm:px-8 py-5 sm:py-6 overflow-y-auto">
+      <main className="flex-1 px-3 sm:px-8 pt-3 pb-3 sm:py-6 overflow-y-auto">
         <DashboardHeader onMenu={() => setSidebarOpen(true)} />
         {children}
       </main>

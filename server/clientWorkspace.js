@@ -150,7 +150,7 @@ function createClientWorkspace({ supabase, app, requireAuth, requireRole, getOwn
       const sharing = await sharingMap([residentId]);
       const shared = sharing.get(residentId) !== false;
       const [{ data: user }, { data: bookings, error: bErr }, fu, notes, moods, assessments] = await Promise.all([
-        supabase.from('User').select('user_id, name, email, created_at, Barangay(name)').eq('user_id', residentId).maybeSingle(),
+        supabase.from('User').select('user_id, name, email, created_at, birthdate, Barangay(name)').eq('user_id', residentId).maybeSingle(),
         supabase.from('Booking').select('booking_id, schedule, status, session_type, consultation_mode, reason, created_at, accepted_at, confirmed_at, completed_at, rescheduled_at, status_changed_at, Payment(status, amount)').eq('psychologist_id', psychologistId).eq('resident_id', residentId).order('schedule', { ascending: false }),
         followUpsFor(psychologistId, [residentId]),
         supabase.from('Client_Progress_Note').select('note_id, title, session_date, created_at, updated_at').eq('psychologist_id', psychologistId).eq('resident_id', residentId),
@@ -188,7 +188,8 @@ function createClientWorkspace({ supabase, app, requireAuth, requireRole, getOwn
       const upcoming = sessions.filter((x) => new Date(x.schedule).getTime() > now && !['cancelled', 'declined', 'completed'].includes(x.state)).sort((a, b) => a.schedule.localeCompare(b.schedule));
 
       res.json({
-        client: { user_id: user.user_id, name: user.name, email: user.email, barangay: user.Barangay?.name || null, member_since: user.created_at, ...s, wellness_shared: shared },
+        // Their own patient's age and age group (never the birthdate itself).
+        client: { user_id: user.user_id, name: user.name, email: user.email, barangay: user.Barangay?.name || null, member_since: user.created_at, ...ageInfo(user.birthdate), ...s, wellness_shared: shared },
         sessions,
         upcoming,
         timeline: tl.slice(0, 80),
@@ -364,6 +365,13 @@ function createClientWorkspace({ supabase, app, requireAuth, requireRole, getOwn
   }
   setTimeout(remindDueFollowUps, 20000);
   setInterval(remindDueFollowUps, 30 * 60000);
+}
+
+function ageInfo(birthdate) {
+  const { ageOn, ageGroupOf, GROUP_LABEL } = require('./ageAnalytics');
+  const age = ageOn(birthdate, new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }));
+  const g = ageGroupOf(age);
+  return { age, age_group: g, age_group_label: GROUP_LABEL[g] };
 }
 
 module.exports = { createClientWorkspace };

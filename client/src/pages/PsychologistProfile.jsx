@@ -5,6 +5,7 @@ import {
 import CredentialsSection from '../components/verification/CredentialsSection';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
+import BirthdateField from '../components/BirthdateField';
 import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { displayStatus, CONSULTATION_TYPE_LABEL, SESSION_DURATIONS } from '../utils/verificationStatus';
 
@@ -211,6 +212,7 @@ function PsychologistProfile() {
 
       {profile && (
         <div className="max-w-3xl mt-6 space-y-6">
+          <BirthdateField role="psychologist" />
           <form
             onSubmit={(e) => {
               e.preventDefault();

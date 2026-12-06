@@ -149,6 +149,21 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
   };
 
   const modalInfo = selectedDate ? dateInfo(selectedDate) : null;
+
+  // Short hours label for a day cell, e.g. "9–5 PM" or "9 AM–1 PM".
+  const shortTime = (t) => { const [h, m] = String(t).slice(0, 5).split(':').map(Number); const h12 = h % 12 === 0 ? 12 : h % 12; return { txt: m ? `${h12}:${String(m).padStart(2, '0')}` : String(h12), ap: h < 12 ? 'AM' : 'PM' }; };
+  const hoursLabel = (windows) => {
+    if (!windows.length) return '';
+    const s0 = windows.reduce((a, w) => (String(w.start_time) < a ? String(w.start_time) : a), '99:99');
+    const e0 = windows.reduce((a, w) => (String(w.end_time) > a ? String(w.end_time) : a), '00:00');
+    const a = shortTime(s0); const b = shortTime(e0);
+    return `${a.txt}${a.ap === b.ap ? '' : ` ${a.ap}`}–${b.txt} ${b.ap}${windows.length > 1 ? ' +' : ''}`;
+  };
+  // This month at a glance (upcoming days only).
+  const monthDays = cells.filter((d) => d !== null).map((d) => `${viewYear}-${pad(viewMonth + 1)}-${pad(d)}`).filter((ds) => ds >= todayStr);
+  const glance = monthDays.reduce((acc, ds) => { acc[dateInfo(ds).status] += 1; return acc; }, { default: 0, custom: 0, closed: 0, none: 0 });
+  const changed = monthDays.filter((ds) => ['custom', 'closed'].includes(dateInfo(ds).status));
+  const niceDate = (ds) => new Date(`${ds}T00:00:00`).toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: 'numeric' });
   const selectedWeekday = selectedDate
     ? new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-PH', { weekday: 'long' })
     : '';
@@ -162,13 +177,15 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
 
       {error && <p className="text-sm text-red-600 mb-3">{error}</p>}
 
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <div className="min-w-0">
       <div className="flex items-center justify-between mb-3">
-        <button type="button" onClick={() => changeMonth(-1)} className="w-8 h-8 rounded-full hover:bg-brand-ink/5 text-brand-ink/60">‹</button>
+        <button type="button" onClick={() => changeMonth(-1)} aria-label="Previous month" className="w-8 h-8 rounded-full hover:bg-brand-ink/5 text-brand-ink/60">‹</button>
         <p className="font-display font-semibold">{MONTH_LABELS[viewMonth]} {viewYear}</p>
-        <button type="button" onClick={() => changeMonth(1)} className="w-8 h-8 rounded-full hover:bg-brand-ink/5 text-brand-ink/60">›</button>
+        <button type="button" onClick={() => changeMonth(1)} aria-label="Next month" className="w-8 h-8 rounded-full hover:bg-brand-ink/5 text-brand-ink/60">›</button>
       </div>
 
-      <div className="grid grid-cols-7 gap-1.5 text-center max-w-md">
+      <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
         {DAY_LABELS.map((d) => (
           <div key={d} className="text-[11px] font-medium text-brand-ink/40 py-1">{d}</div>
         ))}
@@ -178,7 +195,7 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
           const isPast = dateStr < todayStr;
           const info = isPast ? null : dateInfo(dateStr);
 
-          let classes = 'aspect-square rounded-lg text-sm flex items-center justify-center transition-colors relative ';
+          let classes = 'h-12 sm:h-16 rounded-lg text-sm flex flex-col items-center justify-center gap-0.5 transition-colors relative px-0.5 ';
           if (isPast) classes += 'text-brand-ink/25 cursor-not-allowed';
           else if (info.status === 'custom') classes += 'bg-brand-primary/15 text-brand-primary hover:bg-brand-primary/25 cursor-pointer font-semibold ring-1 ring-brand-primary/40';
           else if (info.status === 'closed') classes += 'bg-red-50 text-red-400 hover:bg-red-100 cursor-pointer';
@@ -186,8 +203,12 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
           else classes += 'bg-brand-ink/5 text-brand-ink/30 hover:bg-brand-ink/10 cursor-pointer';
 
           return (
-            <button type="button" key={dateStr} disabled={isPast} onClick={() => openModal(dateStr)} className={classes}>
-              {d}
+            <button type="button" key={dateStr} disabled={isPast} onClick={() => openModal(dateStr)} className={classes}
+              aria-label={`${niceDate(dateStr)}${info ? `: ${info.status === 'closed' ? 'closed' : info.status === 'none' ? 'no hours' : hoursLabel(info.windows)}` : ''}`}>
+              <span>{d}</span>
+              {info && info.status !== 'none' && (
+                <span className="hidden sm:block text-[10px] leading-tight font-normal opacity-80 truncate max-w-full">{info.status === 'closed' ? 'Closed' : hoursLabel(info.windows)}</span>
+              )}
             </button>
           );
         })}
@@ -198,6 +219,38 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
         <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-brand-primary/25" /> Custom hours</span>
         <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-red-100" /> Closed</span>
         <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-brand-ink/10" /> No hours</span>
+      </div>
+      </div>
+
+      {/* This month at a glance (fills the space beside the calendar) */}
+      <aside className="rounded-2xl bg-brand-bg p-4 self-start" aria-label="This month at a glance">
+        <p className="text-sm font-semibold">{MONTH_LABELS[viewMonth]} at a glance</p>
+        <p className="text-[11px] text-brand-ink/50">Upcoming days only</p>
+        <div className="grid grid-cols-3 gap-2 mt-3 text-center">
+          <div className="rounded-xl bg-white px-2 py-2.5"><p className="font-display text-xl font-semibold text-green-700">{glance.default + glance.custom}</p><p className="text-[10px] text-brand-ink/55">Open days</p></div>
+          <div className="rounded-xl bg-white px-2 py-2.5"><p className="font-display text-xl font-semibold text-brand-primary">{glance.custom}</p><p className="text-[10px] text-brand-ink/55">Custom hours</p></div>
+          <div className="rounded-xl bg-white px-2 py-2.5"><p className="font-display text-xl font-semibold text-red-500">{glance.closed}</p><p className="text-[10px] text-brand-ink/55">Closed</p></div>
+        </div>
+        <p className="text-xs font-semibold text-brand-ink/70 mt-4 mb-1.5">Changed dates</p>
+        {changed.length === 0 ? (
+          <p className="text-xs text-brand-ink/50">None — every day uses your weekly hours. Tap a date to set one-off hours or close it.</p>
+        ) : (
+          <ul className="space-y-1 max-h-56 overflow-y-auto pr-1">
+            {changed.map((ds) => {
+              const info = dateInfo(ds);
+              return (
+                <li key={ds}>
+                  <button type="button" onClick={() => openModal(ds)} className="w-full flex items-center justify-between gap-2 text-xs rounded-lg bg-white px-2.5 py-2 hover:ring-1 hover:ring-brand-primary/30 text-left">
+                    <span className="font-medium">{niceDate(ds)}</span>
+                    <span className={info.status === 'closed' ? 'text-red-500' : 'text-brand-primary font-medium'}>{info.status === 'closed' ? 'Closed' : hoursLabel(info.windows)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {glance.none > 0 && <p className="text-[11px] text-brand-ink/45 mt-3">{glance.none} upcoming day{glance.none === 1 ? ' has' : 's have'} no hours (your weekly hours don't cover that weekday).</p>}
+      </aside>
       </div>
 
       {selectedDate && modalInfo && (

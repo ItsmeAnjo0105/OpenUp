@@ -11,6 +11,7 @@ import { API_URL, authHeader, getStoredUser } from '../config';
 import { playHover, playClick } from '../utils/sound';
 import { exportReport } from '../utils/reportExport';
 import { showToast } from '../utils/toast';
+import AgeRiskAnalytics from '../components/AgeRiskAnalytics';
 import { FIN_LABEL, EXPORT_KINDS, peso, buildReport, downloadCsv, openPdf } from '../utils/psychReportExport';
 
 // Everything on this page comes from /psychologists/me/reports for the chosen
@@ -535,6 +536,10 @@ function PsychologistReports() {
           </section>
         </div>
       )}
+
+      <div className="mt-8">
+        <AgeRiskAnalytics endpoint="/psychologists/me/patient-age-analytics" scope="patients" title="Age trends among your patients" />
+      </div>
 
       {detail && <SessionDetails s={detail} onClose={() => setDetail(null)} />}
     </PsychologistLayout>

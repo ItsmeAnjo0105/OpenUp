@@ -60,6 +60,39 @@ function createLiveCalls({
 
   const verify = (token) => { try { return jwt.verify(token, process.env.JWT_SECRET); } catch { return null; } };
 
+  // ---------------------------------------------------------------------------
+  // Group waiting room: a resident asks to join, the host admits or declines.
+  // The host can also mute or remove a participant; a removed resident can't
+  // rejoin this session (no new call token, no call room).
+  // ---------------------------------------------------------------------------
+  const lobbies = new Map(); // groupId -> { waiting: Map(uid -> { user_id, name, at }), admitted: Set, removed: Set }
+  const lobbyOf = (gid) => {
+    const k = Number(gid);
+    if (!lobbies.has(k)) lobbies.set(k, { waiting: new Map(), admitted: new Set(), removed: new Set() });
+    return lobbies.get(k);
+  };
+  const waitingList = (gid) => [...lobbyOf(gid).waiting.values()];
+  const tellHost = async (gid, gs) => {
+    const g = gs || await loadGroup(gid);
+    const hostId = g?.Psychologist?.user_id;
+    if (hostId) io.to(`user-${hostId}`).emit('call-lobby', { ref_id: Number(gid), waiting: waitingList(gid) });
+  };
+  // 'admitted' | 'waiting' | 'removed' | 'none' (used by the group call token too)
+  function groupGate(gid, uid) {
+    const l = lobbies.get(Number(gid));
+    if (!l) return 'none';
+    if (l.removed.has(Number(uid))) return 'removed';
+    if (l.admitted.has(Number(uid))) return 'admitted';
+    return l.waiting.has(Number(uid)) ? 'waiting' : 'none';
+  }
+  // Is this socket's user the host of the group session?
+  async function asHost(socket, refId) {
+    const u = socket.data.lobbyUser || socket.data.callUser;
+    if (!u) return null;
+    const auth = await authorize('group', refId, u).catch(() => ({ error: true }));
+    return auth.role === 'host' ? auth : null;
+  }
+
   io.on('connection', (socket) => {
     socket.data.callRooms = new Set();
 
@@ -68,6 +101,11 @@ function createLiveCalls({
       if (!user) return ack({ error: 'Invalid session' });
       const auth = await authorize(kind, refId, user).catch((e) => ({ error: e.message }));
       if (auth.error) return ack({ error: auth.error });
+      if (kind === 'group' && auth.role === 'participant') {
+        const gate = groupGate(refId, user.user_id);
+        if (gate === 'removed') return ack({ error: 'The host removed you from this session.' });
+        if (gate !== 'admitted') return ack({ error: 'Waiting for the host to let you in.' });
+      }
       const key = keyOf(kind, refId);
       let room = rooms.get(key);
       if (!room) { room = { members: new Map(), chat: [], emptyTimer: null }; rooms.set(key, room); }
@@ -79,7 +117,7 @@ function createLiveCalls({
       socket.join(roomName(key));
       socket.data.callRooms.add(key);
       socket.data.callUser = { user_id: uid, name: user.name, role: user.role };
-      ack({ ok: true, key, role: auth.role, members: memberList(room), chat: room.chat });
+      ack({ ok: true, key, role: auth.role, members: memberList(room), chat: room.chat, ...(kind === 'group' && auth.role === 'host' ? { lobby: waitingList(refId) } : {}) });
       broadcastMembers(key);
       // Someone the callee was being rung for has now joined: that ring is answered.
       for (const r of rings.values()) {
@@ -136,7 +174,70 @@ function createLiveCalls({
       return ack({ ok: true, message: msg });
     });
 
-    socket.on('disconnect', () => { for (const key of [...socket.data.callRooms]) leaveRoom(key); });
+    // Resident: "let me in". Already admitted -> straight in.
+    socket.on('call-lobby-request', async ({ ref_id: refId, token } = {}, ack = () => {}) => {
+      const user = verify(token);
+      if (!user) return ack({ error: 'Invalid session' });
+      const auth = await authorize('group', refId, user).catch((e) => ({ error: e.message }));
+      if (auth.error) return ack({ error: auth.error });
+      if (auth.role === 'host') return ack({ admitted: true });
+      if (!auth.gs.started_at) return ack({ error: "The host hasn't started this session yet. You'll get a call pop-up when they do." });
+      const l = lobbyOf(refId); const uid = Number(user.user_id);
+      if (l.removed.has(uid)) return ack({ error: 'The host removed you from this session.' });
+      if (l.admitted.has(uid)) return ack({ admitted: true });
+      socket.data.lobbyUser = { user_id: uid, name: user.name, role: user.role };
+      if (!l.waiting.has(uid)) l.waiting.set(uid, { user_id: uid, name: user.name || 'Participant', at: new Date().toISOString() });
+      ack({ waiting: true });
+      await tellHost(refId, auth.gs);
+      return undefined;
+    });
+    socket.on('call-lobby-cancel', async ({ ref_id: refId } = {}) => {
+      const uid = Number(socket.data.lobbyUser?.user_id);
+      if (!uid || !lobbyOf(refId).waiting.delete(uid)) return;
+      await tellHost(refId);
+    });
+    // Host: admit / decline someone waiting.
+    socket.on('call-lobby-decide', async ({ ref_id: refId, user_id: target, admit } = {}, ack = () => {}) => {
+      const host = await asHost(socket, refId);
+      if (!host) return ack({ error: 'Only the host can do that.' });
+      const l = lobbyOf(refId); const uid = Number(target);
+      if (!l.waiting.has(uid)) return ack({ error: 'They are no longer waiting.' });
+      l.waiting.delete(uid);
+      if (admit) { l.admitted.add(uid); l.removed.delete(uid); io.to(`user-${uid}`).emit('call-lobby-admitted', { ref_id: Number(refId) }); }
+      else io.to(`user-${uid}`).emit('call-lobby-declined', { ref_id: Number(refId) });
+      ack({ ok: true });
+      await tellHost(refId, host.gs);
+      return undefined;
+    });
+    // Host: mute one participant (they can unmute themselves later).
+    socket.on('call-host-mute', async ({ ref_id: refId, user_id: target } = {}, ack = () => {}) => {
+      const host = await asHost(socket, refId);
+      if (!host) return ack({ error: 'Only the host can do that.' });
+      io.to(`user-${Number(target)}`).emit('call-force-mute', { kind: 'group', ref_id: Number(refId) });
+      return ack({ ok: true });
+    });
+    // Host: remove a participant from this session (they can't rejoin it).
+    socket.on('call-host-remove', async ({ ref_id: refId, user_id: target } = {}, ack = () => {}) => {
+      const host = await asHost(socket, refId);
+      if (!host) return ack({ error: 'Only the host can do that.' });
+      const uid = Number(target);
+      if (uid === Number(host.gs.Psychologist?.user_id)) return ack({ error: 'You cannot remove yourself.' });
+      const l = lobbyOf(refId);
+      l.admitted.delete(uid); l.waiting.delete(uid); l.removed.add(uid);
+      io.to(`user-${uid}`).emit('call-removed', { kind: 'group', ref_id: Number(refId) });
+      const key = keyOf('group', refId); const room = rooms.get(key);
+      if (room?.members.delete(uid)) broadcastMembers(key);
+      ack({ ok: true });
+      await tellHost(refId, host.gs);
+      return undefined;
+    });
+
+    socket.on('disconnect', () => {
+      for (const key of [...socket.data.callRooms]) leaveRoom(key);
+      // Left while still waiting to be let in.
+      const uid = Number(socket.data.lobbyUser?.user_id);
+      if (uid) for (const [gid, l] of lobbies) if (l.waiting.delete(uid)) tellHost(gid).catch(() => {});
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -448,7 +549,7 @@ function createLiveCalls({
   setInterval(remindGroups, 60 * 1000).unref?.();
   setTimeout(remindGroups, 30 * 1000).unref?.();
 
-  return { inRoom, ringBooking };
+  return { inRoom, ringBooking, groupGate };
 }
 
 module.exports = { createLiveCalls };

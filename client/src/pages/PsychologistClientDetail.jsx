@@ -83,7 +83,7 @@ function Overview({ p }) {
           <p className="text-sm text-brand-ink/60 mb-4">{engagement}.</p>
           <dl className="grid sm:grid-cols-2 gap-x-6 gap-y-2.5 text-sm">
             {[
-              ['Email', c.email], ['Barangay', c.barangay || '—'], ['First appointment', fmtDate(c.first_session)],
+              ['Email', c.email], ['Age', c.age != null ? `${c.age} · ${c.age_group_label}` : 'Not on file'], ['Barangay', c.barangay || '—'], ['First appointment', fmtDate(c.first_session)],
               ['Completed sessions', c.completed_sessions], ['Last session', fmtDate(c.last_session)],
               ['Upcoming appointment', c.next_session ? fmtWhen(c.next_session.schedule) : 'None scheduled'],
               ['Follow-up', c.needs_follow_up ? c.follow_up_reasons.join(' · ') : 'Nothing due'],

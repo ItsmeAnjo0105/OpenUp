@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   IconPhone, IconPhoneOff, IconMicrophone, IconMicrophoneOff, IconLoader2, IconCircleCheck, IconChevronDown,
   IconMaximize, IconMessageCircle2, IconNotes, IconUrgent, IconUsers, IconSend2, IconVolume, IconUserMinus,
-  IconPhoneCall, IconPhoneX, IconAlertTriangle, IconX,
+  IconPhoneCall, IconPhoneX, IconAlertTriangle, IconX, IconUserPlus, IconHourglass,
 } from '@tabler/icons-react';
 import { API_URL, authHeader, getStoredUser } from '../config';
 import { useCall } from './callContext';
@@ -26,6 +26,7 @@ function useNow(active) {
 function statusOf(c, { call, jitsiCount, ringStatus, members }, now) {
   if (call.phase === 'ended') return { tone: 'ended', text: call.endedReason || 'Call ended' };
   if (call.phase === 'connecting') return { tone: 'busy', text: 'Connecting…' };
+  if (call.phase === 'waiting') return { tone: 'wait', text: 'Waiting for the host to let you in…' };
   // Whichever says fewer: the audio connection or the call room (updates at once when someone leaves).
   const others = Math.max(0, Math.min(jitsiCount - 1, members.length ? members.length - 1 : jitsiCount - 1));
   const t = call.joinedAt ? mmss(Math.max(0, Math.floor((now - call.joinedAt) / 1000))) : '';
@@ -116,14 +117,41 @@ function NotesTab({ bookingId }) {
   );
 }
 
+// Group host: residents asking to join.
+function Lobby() {
+  const { lobby, admit } = useCall();
+  const [busy, setBusy] = useState(null);
+  if (!lobby.length) return null;
+  const decide = async (w, yes) => {
+    setBusy(w.user_id);
+    const r = await admit(w.user_id, yes);
+    setBusy(null);
+    if (r?.error) confirmAction({ title: 'Could not update', message: r.error, confirmLabel: 'OK', tone: 'neutral', onConfirm: () => undefined });
+  };
+  return (
+    <div className="px-4 py-3 border-b border-brand-ink/10 bg-amber-50/70">
+      <p className="text-xs font-semibold uppercase tracking-wide text-amber-800 flex items-center gap-1.5"><IconUserPlus size={14} /> Waiting to join ({lobby.length})</p>
+      <ul className="mt-2 space-y-1.5">
+        {lobby.map((w) => (
+          <li key={w.user_id} className="flex items-center gap-2 text-sm">
+            <span className="truncate flex-1">{w.name}</span>
+            <button type="button" disabled={busy === w.user_id} onClick={() => decide(w, false)} className="text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/15 text-brand-ink/70 hover:bg-white disabled:opacity-50">Decline</button>
+            <button type="button" disabled={busy === w.user_id} onClick={() => decide(w, true)} className="text-xs font-semibold px-3 py-1.5 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark disabled:opacity-50">Admit</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function People() {
-  const { call, members, speaking, muteEveryone, removeParticipant } = useCall();
+  const { call, members, speaking, muteEveryone, hostMute, hostRemove } = useCall();
   const me = getStoredUser();
   const host = call.kind === 'group' && call.myRole === 'host';
   const kick = (m) => confirmAction({
-    title: 'Remove from call', message: `${m.name} will be disconnected from this call. They can rejoin while the session is active.`,
-    question: `Remove ${m.name} from the call?`, cancelLabel: 'Keep', confirmLabel: 'Yes, Remove', tone: 'warning',
-    onConfirm: () => { if (!removeParticipant(m.name)) return { error: 'Could not find them in the audio call.' }; return undefined; },
+    title: 'Remove from session', message: `${m.name} will be disconnected and won't be able to rejoin this session.`,
+    question: `Remove ${m.name} from the session?`, cancelLabel: 'Keep', confirmLabel: 'Yes, Remove', tone: 'warning',
+    onConfirm: async () => { const r = await hostRemove(m.user_id, m.name); return r?.error ? { error: r.error } : undefined; },
   });
   return (
     <div className="px-4 py-3 border-b border-brand-ink/10">
@@ -141,8 +169,10 @@ function People() {
               </span>
               <span className="truncate flex-1">{m.name}{m.user_id === me?.user_id ? ' (you)' : ''} <span className="text-[11px] text-brand-ink/45">{ROLE_LABEL[m.role] || ''}</span></span>
               {isSpeaking && <IconVolume size={15} className="text-emerald-600 shrink-0" aria-label="Speaking" />}
-              {m.muted ? <IconMicrophoneOff size={15} className="text-brand-ink/40 shrink-0" aria-label="Muted" /> : <IconMicrophone size={15} className="text-brand-ink/40 shrink-0" aria-label="Microphone on" />}
-              {host && m.user_id !== me?.user_id && <button type="button" onClick={() => kick(m)} className="text-brand-ink/40 hover:text-red-600" aria-label={`Remove ${m.name}`}><IconUserMinus size={15} /></button>}
+              {host && m.user_id !== me?.user_id && !m.muted ? (
+                <button type="button" onClick={() => hostMute(m.user_id)} className="text-brand-ink/50 hover:text-amber-600 shrink-0" aria-label={`Mute ${m.name}`} title={`Mute ${m.name}`}><IconMicrophone size={15} /></button>
+              ) : m.muted ? <IconMicrophoneOff size={15} className="text-brand-ink/40 shrink-0" aria-label="Muted" /> : <IconMicrophone size={15} className="text-brand-ink/40 shrink-0" aria-label="Microphone on" />}
+              {host && m.user_id !== me?.user_id && <button type="button" onClick={() => kick(m)} className="text-brand-ink/40 hover:text-red-600 shrink-0" aria-label={`Remove ${m.name}`} title={`Remove ${m.name}`}><IconUserMinus size={15} /></button>}
             </li>
           );
         })}
@@ -154,7 +184,8 @@ function People() {
 
 function CallDock() {
   const ctx = useCall();
-  const { call, expanded, setExpanded, muted, toggleMute, endCall, unreadChat, ringStatus, ringAgain } = ctx;
+  const { call, expanded, setExpanded, muted, toggleMute, endCall, unreadChat, ringStatus, ringAgain, lobby } = ctx;
+  const waiting = call.phase === 'waiting';
   const live = call.phase !== 'ended';
   const now = useNow(live);
   const [tab, setTab] = useState('chat');
@@ -164,6 +195,7 @@ function CallDock() {
 
   const isHost = call.kind === 'group' && call.myRole === 'host';
   const askEnd = () => {
+    if (waiting) { endCall(); return; }
     if (isHost) {
       confirmAction({
         title: 'End group session',
@@ -189,7 +221,7 @@ function CallDock() {
   const endBtn = (small) => (
     <button type="button" onClick={askEnd} aria-label="End call"
       className={`inline-flex items-center justify-center gap-1.5 rounded-full bg-red-600 text-white font-medium hover:bg-red-700 ${small ? 'w-9 h-9' : 'px-4 py-2.5 text-sm'}`}>
-      <IconPhoneOff size={small ? 16 : 17} />{!small && (isHost ? 'End for everyone' : 'End call')}
+      <IconPhoneOff size={small ? 16 : 17} />{!small && (waiting ? 'Cancel request' : isHost ? 'End for everyone' : 'End call')}
     </button>
   );
 
@@ -204,6 +236,7 @@ function CallDock() {
             <span className="block text-[11px] text-white/65 truncate">{st.text}</span>
           </span>
           {unreadChat > 0 && <span className="text-[10px] font-bold min-w-4.5 h-4.5 px-1 rounded-full bg-red-500 flex items-center justify-center">{unreadChat}</span>}
+          {isHost && lobby.length > 0 && <span className="text-[10px] font-bold px-2 h-4.5 rounded-full bg-amber-400 text-amber-950 flex items-center whitespace-nowrap">{lobby.length} waiting</span>}
         </button>
         {live ? (
           <div className="flex items-center gap-1.5">
@@ -249,6 +282,10 @@ function CallDock() {
           </ol>
         )}
 
+        {waiting && (
+          <p className="mt-3 text-xs text-white/75 flex items-start gap-2"><IconHourglass size={15} className="shrink-0 mt-px" /> You asked to join. The host will let you in shortly — keep this open. You can leave anytime.</p>
+        )}
+
         {call.kind === 'booking' && call.phase === 'joined' && ['declined', 'missed'].includes(ringStatus) && (
           <button type="button" onClick={ringAgain} className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium bg-white/15 hover:bg-white/25 rounded-full px-3 py-1.5"><IconPhoneCall size={14} /> Ring again</button>
         )}
@@ -275,7 +312,8 @@ function CallDock() {
         )}
       </div>
 
-      {live && <People />}
+      {live && isHost && <Lobby />}
+      {live && !waiting && <People />}
 
       <div className="flex border-b border-brand-ink/10 px-2" role="tablist">
         {[['chat', 'Chat', IconMessageCircle2], ...(psychBooking ? [['notes', 'Session notes', IconNotes], ['emergency', 'Emergency', IconUrgent]] : [])].map(([k, label, Icon]) => (

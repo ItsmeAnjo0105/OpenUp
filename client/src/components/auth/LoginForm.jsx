@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconEye, IconEyeOff, IconLoader2, IconArrowLeft, IconMailCheck, IconCircleCheck } from '@tabler/icons-react';
+import { IconEye, IconEyeOff, IconLoader2, IconArrowLeft, IconMailCheck, IconCircleCheck, IconLockPassword } from '@tabler/icons-react';
 import { API_URL } from '../../config';
 import { getGoogleIdToken, googleConfigured } from '../../firebase';
 import GoogleButton from './GoogleButton';
@@ -57,6 +57,7 @@ function LoginForm({ onLoggedIn, onNeedsGoogleProfile, onSignup, initialEmail = 
   const [code, setCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [codeVerified, setCodeVerified] = useState(false); // the new-password step shows only after the code checks out
   const [sentAt, setSentAt] = useState(0);
   const [now, setNow] = useState(0);
   const [devNote, setDevNote] = useState('');
@@ -124,16 +125,28 @@ function LoginForm({ onLoggedIn, onNeedsGoogleProfile, onSignup, initialEmail = 
       const r = await post('/auth/password/forgot', { email: email.trim() });
       if (!r.ok) { setError(r.data.error || 'Could not send the code. Please try again.'); return; }
       const t = Date.now();
-      setSentAt(t); setNow(t); setCode(''); setDevNote(r.data.dev_note || '');
+      setSentAt(t); setNow(t); setCode(''); setCodeVerified(false); setDevNote(r.data.dev_note || '');
       setError('');
       setView('reset');
+    });
+  };
+
+  // Step 2: check the code first; the new-password form appears only after this.
+  const verifyCode = (e) => {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(code)) { setFieldErrors({ code: 'Enter the 6-digit code from your email.' }); return; }
+    setFieldErrors({});
+    run('verify', async () => {
+      const r = await post('/auth/password/verify-code', { email: email.trim(), code });
+      if (!r.ok) { setError(r.data.error || 'Could not check the code. Please try again.'); return; }
+      setError(''); setNewPassword(''); setConfirmPassword('');
+      setCodeVerified(true);
     });
   };
 
   const submitReset = (e) => {
     e.preventDefault();
     const errs = {};
-    if (!/^\d{6}$/.test(code)) errs.code = 'Enter the 6-digit code from your email.';
     const pw = passwordProblem(newPassword);
     if (pw) errs.newPassword = pw;
     else if (newPassword !== confirmPassword) errs.confirm = 'Passwords do not match.';
@@ -141,7 +154,12 @@ function LoginForm({ onLoggedIn, onNeedsGoogleProfile, onSignup, initialEmail = 
     if (Object.keys(errs).length) return;
     run('reset', async () => {
       const r = await post('/auth/password/reset', { email: email.trim(), code, new_password: newPassword });
-      if (!r.ok) { setError(r.data.error || 'Could not reset your password.'); return; }
+      if (!r.ok) {
+        setError(r.data.error || 'Could not reset your password.');
+        if ([404, 410, 429].includes(r.status) || /code/i.test(r.data.error || '')) setCodeVerified(false); // the code is no longer usable
+        return;
+      }
+      setCodeVerified(false);
       setPassword(''); setNewPassword(''); setConfirmPassword(''); setCode('');
       setView('done');
     });
@@ -181,14 +199,21 @@ function LoginForm({ onLoggedIn, onNeedsGoogleProfile, onSignup, initialEmail = 
         <button onClick={() => go('forgot')} className="text-xs font-medium text-slate-400 hover:text-slate-600 mb-4 inline-flex items-center gap-1">
           <IconArrowLeft size={14} /> Use a different email
         </button>
-        <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center"><IconMailCheck size={24} /></div>
-        <h2 className="font-extrabold text-2xl text-slate-900 mt-3">Check your email</h2>
-        <p className="text-slate-500 text-sm mt-1">
-          If <span className="font-semibold text-slate-700">{email.trim()}</span> has an OpenUp account, we sent it a 6-digit reset code.
-        </p>
-        <p className="text-xs text-slate-400 mt-1">Don't see it? Check your Spam or Promotions folder.</p>
+        <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center">{codeVerified ? <IconLockPassword size={24} /> : <IconMailCheck size={24} />}</div>
+        <h2 className="font-extrabold text-2xl text-slate-900 mt-3">{codeVerified ? 'Create a new password' : 'Check your email'}</h2>
+        {codeVerified ? (
+          <p className="text-slate-500 text-sm mt-1">For <span className="font-semibold text-slate-700">{email.trim()}</span>. Use at least 8 characters with letters and numbers.</p>
+        ) : (
+          <>
+            <p className="text-slate-500 text-sm mt-1">
+              If <span className="font-semibold text-slate-700">{email.trim()}</span> has an OpenUp account, we sent it a 6-digit reset code.
+            </p>
+            <p className="text-xs text-slate-400 mt-1">Don't see it? Check your Spam or Promotions folder.</p>
+          </>
+        )}
         {devNote && <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2 mt-3">{devNote}</p>}
-        <form onSubmit={submitReset} noValidate className="space-y-4 mt-5">
+        {!codeVerified ? (
+          <form onSubmit={verifyCode} noValidate className="space-y-4 mt-5">
           <div>
             <label htmlFor="rp-code" className="text-sm font-semibold text-slate-700 block mb-1.5">Reset code</label>
             <input id="rp-code" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="••••••"
@@ -202,6 +227,16 @@ function LoginForm({ onLoggedIn, onNeedsGoogleProfile, onSignup, initialEmail = 
                 {resendIn > 0 ? `Resend code in ${resendIn}s` : 'Resend code'}
               </button>
             </div>
+          </div>
+          {errorBox}
+          <button type="submit" disabled={Boolean(loading) || code.length !== 6} className={primaryBtn}>
+            {loading === 'verify' ? <><Spinner /> Checking code…</> : 'Verify code'}
+          </button>
+        </form>
+        ) : (
+        <form onSubmit={submitReset} noValidate className="space-y-4 mt-5">
+          <div className="flex items-center gap-2 text-sm text-teal-800 bg-teal-50 rounded-xl px-3 py-2">
+            <IconCircleCheck size={16} /> Code verified. Now create your new password.
           </div>
           <div>
             <label htmlFor="rp-new" className="text-sm font-semibold text-slate-700 block mb-1.5">New password</label>
@@ -219,7 +254,9 @@ function LoginForm({ onLoggedIn, onNeedsGoogleProfile, onSignup, initialEmail = 
           <button type="submit" disabled={Boolean(loading)} className={primaryBtn}>
             {loading === 'reset' ? <><Spinner /> Saving…</> : 'Reset password'}
           </button>
+          <button type="button" onClick={() => { setCodeVerified(false); setError(''); }} className="w-full text-xs font-medium text-slate-400 hover:text-slate-600">Use a different code</button>
         </form>
+        )}
       </div>
     );
   }

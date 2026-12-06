@@ -14,6 +14,7 @@ import AdminTopBar from '../components/AdminTopBar';
 import { getJson } from '../utils/resourceApi';
 import { confirmAction } from '../utils/confirm';
 import { showToast } from '../utils/toast';
+import AgeRiskAnalytics from '../components/AgeRiskAnalytics';
 
 // Super Admin control center. Every number comes from /admin/overview,
 // /admin/analytics, /admin/system-health and /admin/escalations (real records,
@@ -467,6 +468,10 @@ function AdminHome() {
             ]} />
           </>
         )}
+      </div>
+
+      <div className="mt-6">
+        <AgeRiskAnalytics endpoint="/admin/age-analytics" scope="city" exportable title="Citywide Age & Mental Health Risk Demographics" orgOf={() => 'Cebu City — all barangays'} />
       </div>
 
       <div className="grid gap-5 mt-5 xl:grid-cols-[minmax(0,1fr)_380px] items-start">

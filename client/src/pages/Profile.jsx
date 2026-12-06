@@ -8,6 +8,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { API_URL, authHeader } from '../config';
 import { confirmAction } from '../utils/confirm';
+import BirthdateField from '../components/BirthdateField';
 
 // Resident profile, shown in Settings > My Profile (the sidebar's "Profile"):
 // account details, Care Credits, trusted contacts and privacy consent.
@@ -206,6 +207,8 @@ function Profile() {
             </form>
           )}
         </section>
+
+        <BirthdateField role="resident" />
 
         {/* Care Credits */}
         <section className="bg-brand-surface rounded-2xl shadow-sm p-6">

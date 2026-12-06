@@ -11,6 +11,7 @@ import ExportReportButton from '../components/ExportReportButton';
 import { API_URL, authHeader } from '../config';
 import { computeRange, formatRangeLabel, phToday } from '../utils/reportRange';
 import { playHover, playClick } from '../utils/sound';
+import AgeRiskAnalytics from '../components/AgeRiskAnalytics';
 
 // Platform-wide analytics and per-barangay accomplishment, for one reporting
 // period chosen at the top (default: last 12 months, Philippine time).
@@ -416,6 +417,9 @@ function AdminReports() {
         <div className="flex flex-wrap gap-3 mt-4 text-[11px] text-brand-ink/55">
           {Object.entries(RISK_STYLE).map(([k, s]) => <span key={k} className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-sm ${s.bg}`} /> {s.label}</span>)}
         </div>
+      </section>
+      <section className="mt-10" aria-label="Citywide age and risk demographics">
+        <AgeRiskAnalytics endpoint="/admin/age-analytics" scope="city" exportable title="Citywide Age & Mental Health Risk Demographics" orgOf={() => 'Cebu City — all barangays'} />
       </section>
       <section className="mt-10" aria-labelledby="sub-analytics-title">
         <h2 id="sub-analytics-title" className="font-display text-xl font-semibold">Subscription Analytics</h2>

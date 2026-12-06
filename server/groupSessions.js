@@ -12,7 +12,7 @@ const isMissingSchema = (e) => /does not exist|schema cache|Could not find/i.tes
 const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null);
 const fmt = (iso) => new Date(iso).toLocaleString('en-PH', { timeZone: 'Asia/Manila', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-function createGroupSessions({ supabase, app, requireAuth, requireRole, requireVerifiedPsychologist, getOwnPsychologistId, jwt, privateKey, sendNotifications }) {
+function createGroupSessions({ supabase, app, requireAuth, requireRole, requireVerifiedPsychologist, getOwnPsychologistId, jwt, privateKey, sendNotifications, groupGate }) {
   const psych = [requireAuth, requireRole('psychologist')];
 
   const roomWindow = (s, now = Date.now()) => {
@@ -268,6 +268,12 @@ function createGroupSessions({ supabase, app, requireAuth, requireRole, requireV
     if (w === 'closed' || gs.ended_at) return res.status(409).json({ error: 'This session has ended.' });
     // Residents join once the host has started the call (late joining is fine).
     if (!isHost && 'started_at' in gs && !gs.started_at) return res.status(409).json({ error: "The host hasn't started this session yet. You'll get a call pop-up when they do." });
+    // Waiting room: residents need the host to let them in (and stay out once removed).
+    if (!isHost && groupGate) {
+      const gate = groupGate(gs.group_session_id, req.user.user_id);
+      if (gate === 'removed') return res.status(403).json({ error: 'The host removed you from this session.' });
+      if (gate !== 'admitted') return res.status(409).json({ error: 'Waiting for the host to let you in.', code: 'WAITING_ROOM' });
+    }
     const roomName = `openup-group-${gs.group_session_id}`;
     const token = jwt.sign({
       aud: 'jitsi', iss: 'chat', sub: process.env.JAAS_APP_ID, room: roomName, exp: Math.floor(Date.now() / 1000) + 60 * 60,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   IconHeart, IconHeartFilled, IconMessageCircle, IconDots, IconPencil, IconTrash, IconFlag, IconX, IconShieldLock,
   IconUser, IconSparkles, IconEyeOff, IconClock, IconChevronDown, IconPhoneCall, IconHeartHandshake, IconCheck,
@@ -360,8 +360,9 @@ function Comments({ post, reasons, onCount, onSafety }) {
   );
 }
 
-function StoryCard({ post, categories, reasons, onChange, onCountFor, onEdit, onDelete, onSafety }) {
-  const [open, setOpen] = useState(false);
+function StoryCard({ post, categories, reasons, onChange, onCountFor, onEdit, onDelete, onSafety, focused }) {
+  // Opened from a "New comment on your testimonial" notification: show its comments.
+  const [open, setOpen] = useState(Boolean(focused));
   const [expanded, setExpanded] = useState(false);
   const [report, setReport] = useState(false);
   const long = post.body.length > 420;
@@ -375,7 +376,7 @@ function StoryCard({ post, categories, reasons, onChange, onCountFor, onEdit, on
   };
 
   return (
-    <article className="bg-brand-surface rounded-3xl border border-brand-ink/[0.06] shadow-sm p-5 sm:p-6 transition-shadow hover:shadow-md">
+    <article id={`story-${post.testimonial_id}`} className={`bg-brand-surface rounded-3xl border shadow-sm p-5 sm:p-6 transition-shadow hover:shadow-md scroll-mt-6 ${focused ? 'border-brand-primary' : 'border-brand-ink/[0.06]'}`}>
       <div className="flex items-start gap-3">
         <Avatar />
         <div className="min-w-0 flex-1">
@@ -418,7 +419,13 @@ function StoryCard({ post, categories, reasons, onChange, onCountFor, onEdit, on
 }
 
 function Community() {
+  const [searchParams] = useSearchParams();
+  const focusId = Number(searchParams.get('story')) || null;
   const [posts, setPosts] = useState(null);
+  useEffect(() => {
+    if (!focusId || !posts) return;
+    document.getElementById(`story-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [focusId, posts]);
   const [categories, setCategories] = useState({});
   const [reasons, setReasons] = useState({});
   const [error, setError] = useState('');
@@ -506,7 +513,7 @@ function Community() {
         )}
         <div className="space-y-4 mt-5">
           {(posts || []).map((p) => (
-            <StoryCard key={p.testimonial_id} post={p} categories={categories} reasons={reasons} onChange={update} onCountFor={countFor}
+            <StoryCard key={p.testimonial_id} focused={p.testimonial_id === focusId} post={p} categories={categories} reasons={reasons} onChange={update} onCountFor={countFor}
               onEdit={(x) => setCompose(x)} onDelete={remove} onSafety={() => setSafety(true)} />
           ))}
         </div>

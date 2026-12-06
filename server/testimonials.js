@@ -51,6 +51,9 @@ function createTestimonials({ supabase, app, requireAuth, requireRole, detectCri
       link: `/admin/community?tab=safety&post=${testimonialId}`,
     })));
   }
+  async function notifyNewComment(post) {
+    await notify([{ user_id: post.user_id, type: 'system', read: false, topic: 'account', category: 'update', title: 'New comment on your testimonial', body: 'A resident commented on your testimonial. Open Testimonials to read it.', link: `/community?story=${post.testimonial_id}` }]).catch(() => {});
+  }
   async function notifyAuthor(userId, title, body) {
     if (userId) await notify([{ user_id: userId, type: 'system', read: false, topic: 'account', category: 'update', title, body, link: '/community' }]);
   }
@@ -217,6 +220,8 @@ function createTestimonials({ supabase, app, requireAuth, requireRole, detectCri
     if (error && isMissingSchema(error)) ({ data, error } = await supabase.from('Testimonial_Comment').insert([{ testimonial_id: post.testimonial_id, user_id: req.user.user_id, body: text }]).select('*').single());
     if (error) return fail(res, error);
     if (risky) await alertModerators('comment', post.testimonial_id);
+    // Tell the story's author (not for their own comments, and only once the comment is visible).
+    else if (post.user_id && post.user_id !== req.user.user_id) await notifyNewComment(post);
     res.status(201).json({
       comment: { comment_id: data.comment_id, body: data.body, created_at: data.created_at, edited: false, author_label: COMMENT_LABEL, is_story_author: post.user_id === req.user.user_id, is_mine: true, status: data.status || 'visible', reported_by_me: false },
       safety_prompt: risky,
@@ -341,7 +346,14 @@ function createTestimonials({ supabase, app, requireAuth, requireRole, detectCri
     await rq;
     const what = commentId ? 'comment' : 'testimonial';
     if (action === 'hide') await notifyAuthor(cur.user_id, `Your ${what} was hidden`, `A moderator hid one of your ${what}s because it may not follow the Testimonials guidelines. Only you can still see it.`);
-    else if (cur.status !== 'visible') await notifyAuthor(cur.user_id, `Your ${what} is now visible`, `A moderator reviewed your ${what} and it is now visible to other residents.`);
+    else if (cur.status !== 'visible') {
+      await notifyAuthor(cur.user_id, `Your ${what} is now visible`, `A moderator reviewed your ${what} and it is now visible to other residents.`);
+      // A held comment that is now visible: the story's author hears about it now.
+      if (commentId) {
+        const { post } = await loadPost(cur.testimonial_id);
+        if (post?.user_id && post.user_id !== cur.user_id) await notifyNewComment(post);
+      }
+    }
     res.json({ status });
   }
   app.post('/admin/testimonials/:id/moderate', ...admin, (req, res) => moderate(req, res, { testimonialId: req.params.id }));

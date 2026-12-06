@@ -3982,6 +3982,7 @@ async function fetchAllRows(build) {
 // residents the level is "limited" (too few to rate) and flag counts are
 // withheld -- except for the caller's own barangay (exceptBarangayId), whose
 // administrator already sees its flagged residents in Manage Residents.
+const { barangayLocation } = require('./barangayGeo');
 async function computeCitywideOverview(rangeDays, { exceptBarangayId = null } = {}) {
   const { data: barangays, error: barangaysError } = await supabase
     .from('Barangay').select('barangay_id, name, city').order('name');
@@ -4044,6 +4045,7 @@ async function computeCitywideOverview(rangeDays, { exceptBarangayId = null } = 
       barangay_id: b.barangay_id,
       name: b.name,
       city: b.city,
+      ...barangayLocation(b.name), // map pin (geography only)
       resident_count: ids.length,
       monitored_count: monitored.length,
       active_count: active,
@@ -5221,6 +5223,13 @@ async function bufferConflict(psychologistId, iso, ignoreBookingId) {
 }
 
 // Super Admin Appointment Management -- see adminAppointments.js.
+// Age groups (from birthdates) and mental health risk demographics -- see ageAnalytics.js.
+const ageAnalytics = require('./ageAnalytics').createAgeAnalytics({
+  supabase, app, requireAuth, requireRole, writeAudit,
+  fetchAllRows: (b) => fetchAllRows(b), getManualFlags: () => getActiveManualFlagsByResident(),
+  getOwnBarangayId: (id) => getOwnBarangayId(id), getOwnPsychologistId: (id) => getOwnPsychologistId(id), MIN: MIN_MONITORED,
+});
+
 // Private session ratings/feedback and psychologist reports (Super Admin only) -- see psychologistFeedback.js.
 require('./psychologistFeedback').createPsychologistFeedback({
   supabase, app, requireAuth, requireRole, writeAudit,
@@ -6336,7 +6345,7 @@ app.get('/bookings/:id', requireAuth, async (req, res) => {
 // Incoming-call ringing (Join / Decline, timeout, missed), the in-call room and
 // chat, and group session audio calls -- see liveCalls.js. It also serves
 // POST /bookings/:id/start-call (whoever joins first rings the other person).
-require('./liveCalls').createLiveCalls({
+const liveCallsApi = require('./liveCalls').createLiveCalls({
   supabase, app, io, jwt, requireAuth, requireRole,
   loadCallContext: (id, user) => loadCallContext(id, user), // defined further down
   getOwnPsychologistId,
@@ -7684,6 +7693,7 @@ app.get('/jitsi-token/:bookingId', requireAuth, async (req, res) => {
 require('./groupSessions').createGroupSessions({
   supabase, app, requireAuth, requireRole, requireVerifiedPsychologist, getOwnPsychologistId, jwt, privateKey,
   sendNotifications: (rows) => sendNotifications(rows),
+  groupGate: (gid, uid) => liveCallsApi.groupGate(gid, uid),
 });
 
 // POST /auth/signup
@@ -7927,23 +7937,40 @@ app.post('/auth/password/forgot', async (req, res) => {
   res.json({ ...generic, ...(r.dev ? { dev_note: 'No email service configured: the code was printed in the server console.' } : {}) });
 });
 
-// POST /auth/password/reset  { email, code, new_password }
-app.post('/auth/password/reset', async (req, res) => {
-  const email = normalizeEmail(req.body?.email);
-  const code = String(req.body?.code || '').trim();
-  if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code from your email.' });
-  const pw = passwordProblem(req.body?.new_password);
-  if (pw) return res.status(400).json({ error: pw });
+// Checks a password-reset code (wrong guesses count towards the attempt limit).
+async function checkResetCode(email, code) {
+  if (!/^\d{6}$/.test(code)) return { status: 400, error: 'Enter the 6-digit code from your email.' };
   const { data: pending } = await supabase.from('Registration_Verification').select('*').eq('email', email).maybeSingle();
-  if (!pending || !isResetRow(pending)) return res.status(404).json({ error: 'No password reset is waiting for this email. Please request a new code.' });
-  if (new Date(pending.expires_at).getTime() < Date.now()) return res.status(410).json({ error: 'This code has expired. Please request a new one.' });
-  if (pending.attempts >= OTP_MAX_ATTEMPTS) return res.status(429).json({ error: 'Too many incorrect attempts. Please request a new code.' });
+  if (!pending || !isResetRow(pending)) return { status: 404, error: 'No password reset is waiting for this email. Please request a new code.' };
+  if (new Date(pending.expires_at).getTime() < Date.now()) return { status: 410, error: 'This code has expired. Please request a new one.' };
+  if (pending.attempts >= OTP_MAX_ATTEMPTS) return { status: 429, error: 'Too many incorrect attempts. Please request a new code.' };
   const ok = crypto.timingSafeEqual(Buffer.from(otpHash(email, code)), Buffer.from(pending.code_hash));
   if (!ok) {
     await supabase.from('Registration_Verification').update({ attempts: pending.attempts + 1 }).eq('email', email);
     const left = OTP_MAX_ATTEMPTS - pending.attempts - 1;
-    return res.status(400).json({ error: left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.` : 'Too many incorrect attempts. Please request a new code.' });
+    return { status: 400, error: left > 0 ? `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.` : 'Too many incorrect attempts. Please request a new code.' };
   }
+  return { pending };
+}
+
+// POST /auth/password/verify-code  { email, code } -- step 2 of "Forgot password":
+// confirms the code before the new-password form is shown. The code stays valid
+// until /auth/password/reset uses it (which checks it again).
+app.post('/auth/password/verify-code', async (req, res) => {
+  const r = await checkResetCode(normalizeEmail(req.body?.email), String(req.body?.code || '').trim());
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  res.json({ ok: true, expires_at: r.pending.expires_at });
+});
+
+// POST /auth/password/reset  { email, code, new_password } -- step 3: the new password.
+app.post('/auth/password/reset', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code || '').trim();
+  const pw = passwordProblem(req.body?.new_password);
+  if (pw) return res.status(400).json({ error: pw });
+  const check = await checkResetCode(email, code);
+  if (check.error) return res.status(check.status).json({ error: check.error });
+  const { pending } = check;
   const hash = await bcrypt.hash(String(req.body.new_password), 10);
   const { error } = await supabase.from('User').update({ password: hash }).eq('user_id', pending.payload.user_id);
   if (error) return res.status(500).json({ error: friendlyDbError(error) });
@@ -8157,12 +8184,14 @@ require('./userSettings').createUserSettings({
 app.get('/users/me', requireAuth, async (req, res) => {
   const { data, error } = await supabase
     .from('User')
-    .select('user_id, name, email, role, barangay_id, status')
+    .select('user_id, name, email, role, barangay_id, status, birthdate')
     .eq('user_id', req.user.user_id)
     .single();
 
   if (error || !data) return res.status(404).json({ error: 'Account not found' });
-  res.json(data);
+  // Only ever returned to the person themselves.
+  const age = ageAnalytics.ageOn(data.birthdate, new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }));
+  res.json({ ...data, age, age_group: data.role === 'resident' ? ageAnalytics.ageGroupOf(age) : null });
 });
 
 // GET /care-credits/me — the logged-in resident's own Care Credit balance.
@@ -8195,9 +8224,9 @@ app.get('/care-credits/me', requireAuth, requireRole('resident'), async (req, re
 // current_password to match first; email changes are checked for uniqueness against
 // every OTHER account (not this one, or a same-email "change" would false-positive).
 app.patch('/users/me', requireAuth, async (req, res) => {
-  const { name, email, current_password, new_password } = req.body;
+  const { name, email, current_password, new_password, birthdate } = req.body;
 
-  if (!name && !email && !new_password) {
+  if (!name && !email && !new_password && birthdate === undefined) {
     return res.status(400).json({ error: 'Nothing to update' });
   }
 
@@ -8211,6 +8240,12 @@ app.patch('/users/me', requireAuth, async (req, res) => {
 
   const updates = {};
   if (name) updates.name = name;
+  if (birthdate !== undefined) {
+    if (!['resident', 'psychologist'].includes(req.user.role)) return res.status(403).json({ error: 'Birthdate is only kept for residents and psychologists.' });
+    const problem = birthdateProblem(birthdate, req.user.role);
+    if (problem) return res.status(400).json({ error: problem });
+    updates.birthdate = String(birthdate).trim();
+  }
 
   if (email) {
     const { data: existing } = await supabase
@@ -8242,10 +8277,13 @@ app.patch('/users/me', requireAuth, async (req, res) => {
     .from('User')
     .update(updates)
     .eq('user_id', req.user.user_id)
-    .select('user_id, name, email, role, barangay_id, status');
+    .select('user_id, name, email, role, barangay_id, status, birthdate');
 
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data[0]);
+  // Sensitive profile change: who and when, never the value.
+  if (updates.birthdate) writeAudit({ actor: req.user, action: 'updated own birthdate', resourceType: 'user', resourceId: req.user.user_id });
+  const age = ageAnalytics.ageOn(data[0].birthdate, new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' }));
+  res.json({ ...data[0], age, age_group: data[0].role === 'resident' ? ageAnalytics.ageGroupOf(age) : null });
 });
 
 // GET/POST /trusted-contacts, DELETE /trusted-contacts/:id — a resident's own

@@ -5,6 +5,7 @@ import { loadJitsi, preconnectJitsi, callConfig, JITSI_DOMAIN } from '../utils/j
 import { CallContext } from './callContext';
 import CallDock from './CallDock';
 import IncomingCallPopup from './IncomingCallPopup';
+import { showToast } from '../utils/toast';
 
 // One call at a time, owned here (above the routes):
 //  - the 8x8 (Jitsi) audio connection sits in a hidden, fixed element that is
@@ -38,6 +39,10 @@ function CallProvider({ children }) {
   const [unreadChat, setUnreadChat] = useState(0);
   const [ringStatus, setRingStatus] = useState(null); // caller side: ringing | accepted | declined | missed | in_call
   const [token, setToken] = useState(() => localStorage.getItem('openup_token'));
+  const [lobby, setLobby] = useState([]); // group host: residents waiting to be let in
+  const waiterRef = useRef(null); // resident waiting in the lobby: { refId, resolve, reject }
+  const mutedRef = useRef(false);
+  useEffect(() => { mutedRef.current = muted; }, [muted]);
 
   const apiRef = useRef(null);
   const holderRef = useRef(null);
@@ -69,7 +74,7 @@ function CallProvider({ children }) {
     const s = socketRef.current;
     if (!s || !c) return resolve(null);
     s.emit('call-room-join', { kind: c.kind, ref_id: c.refId, token: localStorage.getItem('openup_token') }, (res) => {
-      if (res?.ok) { setMembers(res.members || []); setChat(res.chat || []); }
+      if (res?.ok) { setMembers(res.members || []); setChat(res.chat || []); if (res.lobby) setLobby(res.lobby); }
       resolve(res);
     });
   }), []);
@@ -82,6 +87,40 @@ function CallProvider({ children }) {
       s.emit('join-user-channel', { token });
       const c = callRef.current;
       if (c && c.phase === 'joined') joinRoom(c); // back after a network blip
+      if (c && c.phase === 'waiting') s.emit('call-lobby-request', { ref_id: c.refId, token: localStorage.getItem('openup_token') }, () => {});
+    });
+    // Group waiting room and host controls.
+    s.on('call-lobby', ({ ref_id: refId, waiting }) => {
+      const c = callRef.current;
+      if (!c || c.kind !== 'group' || Number(c.refId) !== Number(refId) || c.myRole !== 'host') return;
+      setLobby((prev) => {
+        const fresh = (waiting || []).filter((w) => !prev.some((p) => p.user_id === w.user_id));
+        if (fresh.length) showToast(`${fresh.map((w) => w.name).join(', ')} ${fresh.length > 1 ? 'are' : 'is'} waiting to join`);
+        return waiting || [];
+      });
+    });
+    s.on('call-lobby-admitted', ({ ref_id: refId }) => {
+      const w = waiterRef.current;
+      if (w && Number(w.refId) === Number(refId)) { waiterRef.current = null; w.resolve(); }
+    });
+    s.on('call-lobby-declined', ({ ref_id: refId }) => {
+      const w = waiterRef.current;
+      if (w && Number(w.refId) === Number(refId)) { waiterRef.current = null; w.reject(new Error("The host didn't let you in this time.")); }
+    });
+    s.on('call-force-mute', ({ ref_id: refId }) => {
+      const c = callRef.current;
+      if (!c || Number(c.refId) !== Number(refId) || c.kind !== 'group') return;
+      if (!mutedRef.current) { try { apiRef.current?.executeCommand('toggleAudio'); } catch { /* */ } }
+      showToast('The host muted your microphone. You can unmute when you want to speak.');
+    });
+    s.on('call-removed', ({ ref_id: refId }) => {
+      const c = callRef.current;
+      if (!c || Number(c.refId) !== Number(refId) || c.kind !== 'group') return;
+      const w = waiterRef.current;
+      if (w) { waiterRef.current = null; w.reject(new Error('The host removed you from this session.')); return; }
+      ending.current = true;
+      try { apiRef.current?.executeCommand('hangup'); } catch { /* */ }
+      finish('The host removed you from this session.');
     });
     s.on('call-room-members', ({ key, members: m }) => {
       const c = callRef.current;
@@ -130,7 +169,7 @@ function CallProvider({ children }) {
       getJson(`/group-sessions/${c.refId}/call-presence`, { method: 'POST', body: JSON.stringify({ event: 'left' }) }).catch(() => {});
     }
     disposeJitsi();
-    setMembers([]); setJitsiCount(0); setSpeaking(null); setRingStatus(null); setMuted(false);
+    setMembers([]); setJitsiCount(0); setSpeaking(null); setRingStatus(null); setMuted(false); setLobby([]);
     setCall((prev) => (prev ? { ...prev, phase: 'ended', endedReason: reason || 'Call ended', endedAt: Date.now() } : prev));
     emit({ type: 'call-finished', kind: c.kind, refId: c.refId });
     setTimeout(() => {
@@ -142,8 +181,9 @@ function CallProvider({ children }) {
   const connect = useCallback(async (meta, getToken, afterJoin) => {
     if (callRef.current && callRef.current.phase !== 'ended') {
       const c = callRef.current;
-      if (c.kind === meta.kind && Number(c.refId) === Number(meta.refId)) { setExpanded(true); return; }
-      throw new Error('You are already in another call. End it first.');
+      const same = c.kind === meta.kind && Number(c.refId) === Number(meta.refId);
+      if (same && c.phase !== 'waiting') { setExpanded(true); return; }
+      if (!same) throw new Error('You are already in another call. End it first.');
     }
     ending.current = false;
     setChat([]); setUnreadChat(0); setMembers([]); setRingStatus(null); setMuted(false); setSpeaking(null); setJitsiCount(0);
@@ -220,6 +260,28 @@ function CallProvider({ children }) {
     preconnectJitsi();
     const g = await getJson(`/group-sessions/${groupId}`);
     if (g.is_host && !g.live) await getJson(`/group-sessions/${groupId}/start`, { method: 'POST' });
+    // Residents wait in the lobby until the host lets them in.
+    if (!g.is_host) {
+      const cur = callRef.current;
+      if (cur && cur.phase !== 'ended' && !(cur.kind === 'group' && Number(cur.refId) === Number(groupId))) throw new Error('You are already in another call. End it first.');
+      if (cur && cur.phase !== 'ended') { setExpanded(true); return; }
+      setChat([]); setMembers([]); setLobby([]);
+      setCall({ kind: 'group', refId: Number(groupId), title: g.topic, subtitle: `Group session · hosted by ${g.host?.name || 'your psychologist'}`, myRole: 'participant', counterpart: g.host?.name, maxParticipants: g.max_participants, phase: 'waiting', startedAt: Date.now(), joinedAt: 0, error: '' });
+      setExpanded(true);
+      const leave = (reason) => {
+        setCall((c) => (c ? { ...c, phase: 'ended', endedReason: reason, endedAt: Date.now() } : c));
+        setTimeout(() => setCall((c) => (c && c.phase === 'ended' ? null : c)), 6000);
+      };
+      try {
+        const res = await new Promise((resolve) => socketRef.current?.emit('call-lobby-request', { ref_id: Number(groupId), token: localStorage.getItem('openup_token') }, resolve) ?? resolve({ error: 'Not connected. Try again.' }));
+        if (res?.error) throw new Error(res.error);
+        if (!res?.admitted) await new Promise((resolve, reject) => { waiterRef.current = { refId: Number(groupId), resolve, reject }; });
+      } catch (e) {
+        waiterRef.current = null;
+        if (e.message !== 'cancelled') leave(e.message || 'Could not join.');
+        return;
+      }
+    }
     await connect(
       {
         kind: 'group', refId: Number(groupId), title: g.topic, subtitle: `Group session · hosted by ${g.host?.name || 'your psychologist'}`,
@@ -236,6 +298,12 @@ function CallProvider({ children }) {
   const endCall = useCallback(async ({ forEveryone = false } = {}) => {
     const c = callRef.current;
     if (!c) return;
+    if (c.phase === 'waiting') { // cancel the request to join
+      socketRef.current?.emit('call-lobby-cancel', { ref_id: c.refId });
+      const w = waiterRef.current; waiterRef.current = null; w?.reject(new Error('cancelled'));
+      setCall(null); setExpanded(false);
+      return;
+    }
     ending.current = true;
     if (c.kind === 'group' && c.myRole === 'host' && forEveryone) {
       await getJson(`/group-sessions/${c.refId}/end`, { method: 'POST' }).catch(() => {});
@@ -256,6 +324,19 @@ function CallProvider({ children }) {
       return true;
     } catch { return false; }
   }, []);
+  // Group host: admit/decline someone waiting, mute or remove a participant.
+  const hostEmit = (event, payload) => new Promise((resolve) => {
+    const c = callRef.current;
+    if (!c || c.kind !== 'group' || !socketRef.current) return resolve({ error: 'Not in a group call.' });
+    socketRef.current.emit(event, { ref_id: c.refId, ...payload }, (r) => resolve(r || {}));
+  });
+  const admit = useCallback((userId, yes = true) => hostEmit('call-lobby-decide', { user_id: userId, admit: yes }), []);
+  const hostMute = useCallback((userId) => hostEmit('call-host-mute', { user_id: userId }), []);
+  const hostRemove = useCallback(async (userId, name) => {
+    const r = await hostEmit('call-host-remove', { user_id: userId });
+    if (!r.error && name) removeParticipant(name); // also drop them from the audio right away
+    return r;
+  }, [removeParticipant]);
   const ringAgain = useCallback(() => {
     const c = callRef.current;
     if (!c || c.kind !== 'booking') return;
@@ -292,10 +373,10 @@ function CallProvider({ children }) {
   }, [token, finish]);
 
   const value = useMemo(() => ({
-    available: Boolean(token), call, expanded, setExpanded, muted, members, jitsiCount, speaking, chat, unreadChat, ringStatus,
-    startBookingCall, joinGroupCall, endCall, toggleMute, muteEveryone, removeParticipant, ringAgain, sendChat, subscribe,
-  }), [token, call, expanded, muted, members, jitsiCount, speaking, chat, unreadChat, ringStatus,
-    startBookingCall, joinGroupCall, endCall, toggleMute, muteEveryone, removeParticipant, ringAgain, sendChat, subscribe]);
+    available: Boolean(token), call, expanded, setExpanded, muted, members, jitsiCount, speaking, chat, unreadChat, ringStatus, lobby,
+    startBookingCall, joinGroupCall, endCall, toggleMute, muteEveryone, removeParticipant, admit, hostMute, hostRemove, ringAgain, sendChat, subscribe,
+  }), [token, call, expanded, muted, members, jitsiCount, speaking, chat, unreadChat, ringStatus, lobby,
+    startBookingCall, joinGroupCall, endCall, toggleMute, muteEveryone, removeParticipant, admit, hostMute, hostRemove, ringAgain, sendChat, subscribe]);
 
   return (
     <CallContext.Provider value={value}>

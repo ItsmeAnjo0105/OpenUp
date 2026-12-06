@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import {
   IconBulb, IconArrowRight, IconUsers, IconUserCheck, IconActivity, IconMoodSmile,
-  IconAlertTriangle, IconShieldLock, IconArrowUpRight, IconArrowDownRight, IconMinus, IconInfoCircle, IconSearch, IconMap2,
+  IconAlertTriangle, IconShieldLock, IconArrowUpRight, IconArrowDownRight, IconMinus, IconInfoCircle, IconSearch, IconMap2, IconBuildingCommunity, IconHeartbeat,
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
@@ -11,6 +11,8 @@ import ExportReportButton from '../components/ExportReportButton';
 import { buildMonitoring } from '../utils/lguReports';
 import { API_URL, authHeader, getStoredUser } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import CitywideMap, { BarangayDetail } from '../components/CitywideMap';
+import { levelOf } from '../utils/mapLevels';
 
 // Barangay Administrator: wellness monitoring for THEIR OWN barangay only
 // (GET /lgu/me/monitoring). Aggregated counts and percentages; no names,
@@ -148,10 +150,36 @@ function cityInsights(list, mineId, noun) {
   return out;
 }
 
+function SummaryCard({ icon: Icon, tone, value, label, hint }) {
+  return (
+    <div className="bg-brand-surface rounded-2xl shadow-sm p-4 flex items-center gap-3 min-w-0">
+      <span className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${tone}`}><Icon size={22} /></span>
+      <div className="min-w-0">
+        <p className="font-display text-2xl font-semibold leading-tight">{value}</p>
+        <p className="text-xs text-brand-ink/60 truncate">{label}</p>
+        {hint && <p className="text-[10px] text-brand-ink/40 truncate">{hint}</p>}
+      </div>
+    </div>
+  );
+}
+
 function CitywideHeatmap({ range, noun, mineId, onOpenMine }) {
   const [state, setState] = useState({ key: null, list: [], error: '' });
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [flyTo, setFlyTo] = useState(null); // { id, n }: zoom only when the user picks a barangay
+  const [age, setAge] = useState(null); // aggregated age groups per barangay (same period)
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_URL}/lgu/me/age-analytics?range=${range}`, { headers: authHeader() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled) setAge(d ? { min: d.min_group_size, byId: new Map((d.barangays || []).map((b) => [b.barangay_id, b])) } : null); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [range]);
 
   useEffect(() => {
     let cancelled = false;
@@ -164,78 +192,106 @@ function CitywideHeatmap({ range, noun, mineId, onOpenMine }) {
 
   const loading = state.key !== range;
   const list = state.list;
+  const q = search.trim().toLowerCase();
   const visible = list
     .filter((b) => filter === 'all' || b.risk_band === filter)
-    .filter((b) => !search.trim() || b.name.toLowerCase().includes(search.trim().toLowerCase()));
+    .filter((b) => !q || b.name.toLowerCase().includes(q));
+  const visibleIds = useMemo(() => new Set(visible.map((b) => b.barangay_id)), [visible]);
   const insights = useMemo(() => cityInsights(list, mineId, noun), [list, mineId, noun]);
+  // Selected barangay: the clicked pin, else your own barangay.
+  const selected = list.find((b) => b.barangay_id === selectedId) || list.find((b) => b.barangay_id === mineId) || null;
+
+  // Summary (aggregates of the same barangay totals).
+  const sum = useMemo(() => {
+    const rated = list.filter((b) => b.flagged_rate != null && b.high_risk_count != null);
+    const mon = rated.reduce((a, b) => a + b.monitored_count, 0);
+    const flg = rated.reduce((a, b) => a + b.high_risk_count, 0);
+    return {
+      monitored: list.filter((b) => b.monitored_count > 0).length,
+      registered: list.reduce((a, b) => a + (b.resident_count || 0), 0),
+      wellness: mon ? Math.round(100 - (flg / mon) * 100) : null,
+      rated: rated.length,
+      highRisk: list.filter((b) => ['high', 'critical'].includes(b.risk_band)).length,
+    };
+  }, [list]);
+
+  const select = (id) => { setSelectedId(id); setSheetOpen(true); setFlyTo((f) => ({ id, n: (f?.n || 0) + 1 })); };
+  const onSearchKey = (e) => { if (e.key === 'Enter' && visible[0]) select(visible[0].barangay_id); };
 
   return (
-    <div className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-display text-base font-semibold">{list[0]?.city || 'City'} — {list.length} Barangays</h2>
-        <div className="relative">
-          <IconSearch size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-brand-ink/40" />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search barangay..." aria-label="Search barangay" className="border border-brand-ink/15 rounded-full pl-9 pr-4 py-1.5 text-xs w-48" />
-        </div>
-      </div>
-      <p className="text-xs text-brand-ink/50 mt-1">
-        Monitoring level per barangay this {noun}: flagged residents out of monitored residents (residents who checked in or took a wellness check). Totals only, no resident details.
-      </p>
-
-      <div className="flex flex-wrap gap-2 mt-4">
-        {CITY_FILTERS.map((key) => (
-          <button
-            key={key}
-            onClick={() => { playClick(); setFilter(key); }}
-            onMouseEnter={playHover}
-            className={`interactive text-[11px] font-medium px-3 py-1.5 rounded-full ${filter === key ? 'bg-brand-ink text-white' : 'border border-brand-ink/15 text-brand-ink/60'}`}
-          >
-            {key === 'all' ? 'All levels' : CITY_STYLE[key].label}
-          </button>
-        ))}
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <SummaryCard icon={IconBuildingCommunity} tone="bg-emerald-50 text-emerald-700" value={`${sum.monitored} / ${list.length || '—'}`} label="Barangays monitored" hint={`With check-ins this ${noun}`} />
+        <SummaryCard icon={IconUsers} tone="bg-sky-50 text-sky-700" value={sum.registered.toLocaleString()} label="Registered residents" hint="Across all barangays" />
+        <SummaryCard icon={IconHeartbeat} tone="bg-green-50 text-green-700" value={sum.wellness != null ? `${sum.wellness}%` : '—'} label="Overall wellness" hint={sum.rated ? `Not flagged · ${sum.rated} rated barangay${sum.rated === 1 ? '' : 's'}` : 'Not enough data yet'} />
+        <SummaryCard icon={IconAlertTriangle} tone="bg-red-50 text-red-600" value={sum.highRisk} label="High-risk barangays" hint="High or Critical level" />
       </div>
 
-      {state.error && <p className="text-sm text-red-600 mt-4">{state.error}</p>}
-      <div className={`mt-4 transition-opacity duration-200 ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
-        {!loading && visible.length === 0 ? (
-          <p className="text-sm text-brand-ink/50 py-6 text-center">No barangays match this search or level.</p>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            {visible.map((b) => {
-              const s = CITY_STYLE[b.risk_band] || CITY_STYLE.no_data;
-              const isMine = b.barangay_id === mineId;
-              const detail = b.risk_band === 'limited'
-                ? `Fewer than ${b.min_group_size} monitored`
-                : b.monitored_count === 0 ? 'No check-ins this period' : `${b.high_risk_count} of ${b.monitored_count} monitored flagged`;
-              const body = (
-                <>
-                  <p className="text-sm font-semibold leading-tight truncate">{b.name}{isMine ? ' (You)' : ''}</p>
-                  <p className="text-[11px] opacity-80 mt-1">{detail}</p>
-                  <p className="text-[10px] opacity-60 mt-0.5">{b.resident_count} registered</p>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-medium mt-2 px-2 py-0.5 rounded-full bg-white/60">
-                    <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} aria-hidden="true" /> {s.label}
-                  </span>
-                </>
-              );
-              const cls = `rounded-xl px-3 py-3.5 text-center transition-transform duration-150 hover:scale-[1.03] hover:shadow-md ${s.card} ${isMine ? 'ring-2 ring-brand-primary ring-offset-2' : ''}`;
-              return isMine ? (
-                <button key={b.barangay_id} type="button" onClick={onOpenMine} className={`${cls} cursor-pointer`} title="See your barangay's monitoring details below">{body}</button>
-              ) : (
-                <div key={b.barangay_id} className={cls}>{body}</div>
-              );
-            })}
+      <div className="bg-brand-surface rounded-2xl shadow-sm p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-base font-semibold">{list[0]?.city || 'City'} — {list.length} Barangays</h2>
+          <div className="relative w-full sm:w-auto">
+            <IconSearch size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-brand-ink/40" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={onSearchKey} placeholder="Search barangay..." aria-label="Search barangay" className="border border-brand-ink/15 rounded-full pl-9 pr-4 py-1.5 text-xs w-full sm:w-56" />
           </div>
+        </div>
+        <p className="text-xs text-brand-ink/50 mt-1">
+          Monitoring level per barangay this {noun}: flagged residents out of monitored residents. Click a pin for its totals — no resident details are ever shown.
+        </p>
+        <div className="flex flex-wrap gap-2 mt-3">
+          {CITY_FILTERS.map((key) => (
+            <button
+              key={key}
+              onClick={() => { playClick(); setFilter(key); }}
+              onMouseEnter={playHover}
+              className={`interactive text-[11px] font-medium px-3 py-1.5 rounded-full ${filter === key ? 'bg-brand-ink text-white' : 'border border-brand-ink/15 text-brand-ink/60'}`}
+            >
+              {key === 'all' ? 'All levels' : CITY_STYLE[key].label}
+            </button>
+          ))}
+        </div>
+        {q && visible.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mt-3">
+            {visible.slice(0, 8).map((b) => (
+              <button key={b.barangay_id} type="button" onClick={() => select(b.barangay_id)} className="text-xs px-2.5 py-1 rounded-full bg-brand-primary/10 text-brand-primary hover:bg-brand-primary/15">{b.name}</button>
+            ))}
+          </div>
+        )}
+        {state.error && <p className="text-sm text-red-600 mt-3">{state.error}</p>}
+        {!loading && visible.length === 0 && list.length > 0 && <p className="text-sm text-brand-ink/50 mt-3">No barangays match this search or level.</p>}
+
+        <div className={`mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] transition-opacity duration-200 ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
+          <CitywideMap list={list} visibleIds={visibleIds} selectedId={selected?.barangay_id ?? null} onSelect={select} mineId={mineId} fitKey={list.length} flyTo={flyTo} />
+          <aside className="hidden lg:block rounded-2xl border border-brand-ink/8 p-5 self-start" aria-label="Selected barangay">
+            {selected
+              ? <BarangayDetail b={selected} age={age?.byId.get(selected.barangay_id)} minGroup={age?.min} noun={noun} isMine={selected.barangay_id === mineId} onOpenMine={onOpenMine} />
+              : <p className="text-sm text-brand-ink/55">Click a pin on the map to see that barangay's totals.</p>}
+          </aside>
+        </div>
+        {selected && !sheetOpen && (
+          <button type="button" onClick={() => setSheetOpen(true)} className="lg:hidden mt-3 w-full flex items-center justify-between gap-3 rounded-2xl border border-brand-ink/10 px-4 py-3 text-left">
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold truncate">{selected.name}{selected.barangay_id === mineId ? ' (You)' : ''}</span>
+              <span className="block text-xs text-brand-ink/55">{levelOf(selected).label} · tap for details</span>
+            </span>
+            <span className="w-3 h-3 rounded-full shrink-0" style={{ background: levelOf(selected).color }} />
+          </button>
         )}
       </div>
 
-      <div className="flex flex-wrap gap-3 mt-5 text-[11px] text-brand-ink/55">
-        {['no_data', 'limited', 'low', 'mild', 'moderate', 'high', 'critical'].map((key) => (
-          <span key={key} className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${CITY_STYLE[key].dot}`} /> {CITY_STYLE[key].label}</span>
-        ))}
-      </div>
+      {/* Mobile / tablet: the selected barangay in a bottom sheet */}
+      {selected && sheetOpen && selectedId != null && (
+        <div className="lg:hidden fixed inset-0 z-[60]" role="dialog" aria-modal="true" aria-label={`${selected.name} details`}>
+          <div className="absolute inset-0 bg-black/30" onClick={() => setSheetOpen(false)} />
+          <div className="absolute inset-x-0 bottom-0 bg-brand-surface rounded-t-3xl shadow-2xl p-5 pt-3 max-h-[78dvh] overflow-y-auto">
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-brand-ink/15" aria-hidden="true" />
+            <BarangayDetail b={selected} age={age?.byId.get(selected.barangay_id)} minGroup={age?.min} noun={noun} isMine={selected.barangay_id === mineId} onOpenMine={() => { setSheetOpen(false); onOpenMine(); }} onClose={() => setSheetOpen(false)} />
+          </div>
+        </div>
+      )}
 
       {insights.length > 0 && (
-        <div className="mt-5 pt-5 border-t border-brand-ink/8">
+        <div className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
           <h3 className="text-sm font-semibold flex items-center gap-1.5"><IconBulb size={16} className="text-brand-primary" /> City-wide insight</h3>
           <ul className="mt-2 space-y-1.5">
             {insights.map((i) => <li key={i} className="text-sm text-brand-ink/75 flex gap-2"><span className="mt-2 w-1 h-1 rounded-full bg-brand-primary/70 shrink-0" />{i}</li>)}

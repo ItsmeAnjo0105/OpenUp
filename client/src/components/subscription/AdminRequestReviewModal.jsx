@@ -119,6 +119,7 @@ function AdminRequestReviewModal({ requestId, initialAction, onClose, onChanged 
                   <Line label="Price" value={peso(r.price)} />
                   <Line label="Care Credits" value={credits(r.care_credits)} />
                   <Line label="Duration" value={`${r.validity_months} months`} />
+                  {r.sessions_included != null && <Line label="Counseling sessions" value={Number(r.sessions_included).toLocaleString()} />}
                   <Line label="Expected activation" value={activationText(r)} />
                 </Card>
               </div>

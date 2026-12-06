@@ -38,6 +38,10 @@ const PLAN_UI = {
 };
 const RANK = { basic: 0, plus: 1, premium: 2 };
 
+// "month", "3 months", "year" -- every plan's period comes from the Super Admin's settings.
+const per = (m) => (Number(m) === 12 ? 'year' : Number(m) > 1 ? `${m} months` : 'month');
+const forPeriod = (m) => (Number(m) === 12 ? '1 year' : `${m || 1} month${Number(m) > 1 ? 's' : ''}`);
+
 // Live plan details from the server (editable by the Super Admin) merged with
 // the fixed look (icon, colours) of each tier. The AI line comes from the plan's
 // actual daily limit, so it always matches what the companion enforces.
@@ -47,17 +51,38 @@ function planViews(serverPlans) {
   for (const key of ['basic', 'plus', 'premium']) {
     const base = PLAN_UI[key];
     const sp = serverPlans?.[key];
-    if (!sp) { out[key] = { ...base, featured: key === 'plus', active: true, ai_daily: { basic: 25, plus: 200, premium: null }[key] }; continue; }
+    if (!sp) { out[key] = { ...base, featured: key === 'plus', active: true, ai_daily: { basic: 25, plus: 200, premium: null }[key], months: 1, recurring: true, badge: key === 'plus' ? 'Most popular' : null }; continue; }
     const ai = sp.ai_daily == null ? 'AI companion: unlimited' : `AI companion: ${sp.ai_daily} messages a day`;
     out[key] = {
       ...base, name: sp.name, price: Number(sp.price), description: sp.description || '',
       features: sp.features?.length ? [...sp.features, ai] : base.features,
       featured: Boolean(sp.is_featured), active: sp.is_active !== false, ai_daily: sp.ai_daily,
+      months: Number(sp.duration_months) || 1, recurring: sp.billing_type !== 'one_time',
+      badge: sp.badge_label || 'Most popular', suggested_for: sp.suggested_for || null,
+      period: key === 'basic' ? '/ forever' : `/ ${per(sp.duration_months)}`,
     };
   }
   return out;
 }
 
+function compareRows(PV) {
+  const keys = ['basic', 'plus', 'premium'];
+  const own = (k) => PV[k].features.filter((x) => !/^everything in /i.test(x) && !/^AI companion/i.test(x));
+  const effective = {};
+  keys.forEach((k, i) => {
+    const inherits = i > 0 && PV[k].features.some((x) => /^everything in /i.test(x));
+    effective[k] = new Set([...(inherits ? effective[keys[i - 1]] : []), ...own(k)]);
+  });
+  const rows = [];
+  keys.forEach((k) => own(k).forEach((f) => { if (!rows.includes(f)) rows.push(f); }));
+  return [
+    ['Price', ...keys.map((k) => (k === 'basic' ? 'Free' : `${peso(PV[k].price)} / ${per(PV[k].months)}`))],
+    ['AI companion messages', ...keys.map((k) => aiText(PV[k]))],
+    ...rows.map((f) => [f, ...keys.map((k) => (effective[k].has(f) ? 1 : 0))]),
+    ...(rows.some((r) => /crisis/i.test(r)) ? [] : [['Crisis help, hotlines & booking a psychologist', 1, 1, 1]]),
+  ];
+}
+// Built-in comparison, used only if the plans have no benefit lists.
 const COMPARE = [
   ['Daily emotional check-in', 1, 1, 1], ['Monthly wellness assessment', 1, 1, 1], ['Personal journal', 1, 1, 1], ['Community access', 1, 1, 1],
   ['Basic AI companion', '25 / day', '200 / day', 'Unlimited'], ['Basic wellness resources', 1, 1, 1], ['Personal wellness history', 1, 1, 1],
@@ -76,7 +101,7 @@ const STATUS = {
   expired: { label: 'Expired', tone: 'bg-brand-ink/5 text-brand-ink/60' },
 };
 const EVENT_LABEL = { subscribed: 'Subscribed', upgraded: 'Upgraded', renewed: 'Renewed', cancelled: 'Cancelled (no renewal)', downgrade_scheduled: 'Plan change scheduled', resumed: 'Auto-renewal turned back on', expired: 'Ended — back to Basic', payment_failed: 'Payment failed' };
-const KIND_LABEL = { new: 'New subscription', renewal: 'Monthly renewal', upgrade: 'Upgrade (rest of month)' };
+const KIND_LABEL = { new: 'New subscription', renewal: 'Renewal', upgrade: 'Upgrade (rest of period)' };
 
 function Cell({ v }) {
   if (v === 1) return <IconCheck size={18} className="mx-auto text-emerald-600" aria-label="Included" />;
@@ -113,21 +138,23 @@ function ConfirmUpgrade({ plan, current, sub, views, onClose, onConfirmed }) {
     <Modal onClose={() => !busy && onClose()} label={`Confirm ${ui.name}`}>
       <div className="flex items-center gap-3">
         <span className={`flex h-11 w-11 items-center justify-center rounded-2xl ${ui.iconTone}`}><ui.icon size={22} /></span>
-        <div><h2 className="font-display text-xl font-semibold">{ui.name}</h2><p className="text-sm text-brand-ink/60">{peso(ui.price)} per month</p></div>
+        <div><h2 className="font-display text-xl font-semibold">{ui.name}</h2><p className="text-sm text-brand-ink/60">{peso(ui.price)} per {per(ui.months)}</p></div>
       </div>
       <div className="mt-4 rounded-2xl bg-brand-bg/70 p-4 text-sm space-y-1.5">
-        <p className="flex justify-between"><span className="text-brand-ink/60">Billing</span><span className="font-medium">Monthly, renews automatically</span></p>
+        <p className="flex justify-between"><span className="text-brand-ink/60">Billing</span><span className="font-medium">{ui.recurring ? `Every ${per(ui.months)}, renews automatically` : `One-time payment for ${forPeriod(ui.months)}`}</span></p>
         {isUpgrade
           ? <p className="flex justify-between"><span className="text-brand-ink/60">Today</span><span className="font-medium">Only the difference for the days left</span></p>
-          : <p className="flex justify-between"><span className="text-brand-ink/60">Today</span><span className="font-medium">{peso(ui.price)} for 1 month</span></p>}
-        {isUpgrade && <p className="flex justify-between"><span className="text-brand-ink/60">From {fShort(sub?.current_period_end)}</span><span className="font-medium">{peso(ui.price)} / month</span></p>}
+          : <p className="flex justify-between"><span className="text-brand-ink/60">Today</span><span className="font-medium">{peso(ui.price)} for {forPeriod(ui.months)}</span></p>}
+        {isUpgrade && <p className="flex justify-between"><span className="text-brand-ink/60">From {fShort(sub?.current_period_end)}</span><span className="font-medium">{peso(ui.price)} / {per(ui.months)}</span></p>}
       </div>
       <ul className="mt-4 space-y-1 text-sm text-brand-ink/75">
         {ui.features.slice(1, 5).map((f) => <li key={f} className="flex gap-2"><IconCheck size={16} className="text-emerald-600 shrink-0 mt-0.5" /> {f}</li>)}
       </ul>
       <label className="mt-5 flex items-start gap-2.5 text-sm text-brand-ink/75 cursor-pointer">
         <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-[#2F5D50]" />
-        <span>I understand {ui.name} renews automatically every month for {peso(ui.price)} until I cancel. I can cancel anytime and keep access until the end of the paid month.</span>
+        <span>{ui.recurring
+          ? <>I understand {ui.name} renews automatically every {per(ui.months)} for {peso(ui.price)} until I cancel. I can cancel anytime and keep access until the end of the paid period.</>
+          : <>I understand {ui.name} is a one-time payment of {peso(ui.price)} for {forPeriod(ui.months)} and does not renew automatically.</>}</span>
       </label>
       {error && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
       <div className="mt-5 flex gap-2 justify-end">
@@ -155,7 +182,7 @@ function DemoCheckout({ checkout, plan, views, onClose, onDone }) {
   return (
     <Modal onClose={() => !busy && onClose()} label="Payment">
       <h2 className="font-display text-xl font-semibold">Payment</h2>
-      <p className="text-sm text-brand-ink/60 mt-1">{views[plan].name} · {checkout.kind === 'upgrade' ? 'upgrade for the rest of this month' : '1 month'}</p>
+      <p className="text-sm text-brand-ink/60 mt-1">{views[plan].name} · {checkout.kind === 'upgrade' ? 'upgrade for the rest of this period' : forPeriod(views[plan].months)}</p>
       <p className="mt-4 font-display text-3xl font-semibold">{peso(checkout.amount)}</p>
       {error && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
       <div className="mt-5 grid gap-2">
@@ -221,8 +248,8 @@ function ResidentSubscription({ embedded = false }) {
       title: to === 'basic' ? `Cancel ${cur}?` : 'Switch to OpenUp Plus?',
       message: to === 'basic'
         ? `Your membership will not renew. You keep ${cur} features until ${fDate(sub.current_period_end)}, then move to OpenUp Basic. Your journals, check-ins and all other records stay safe.`
-        : `You keep OpenUp Premium until ${fDate(sub.current_period_end)}. After that your plan becomes ${PV.plus.name} at ${peso(PV.plus.price)}/month.`,
-      confirmLabel: to === 'basic' ? 'Cancel membership' : 'Switch at end of month',
+        : `You keep OpenUp Premium until ${fDate(sub.current_period_end)}. After that your plan becomes ${PV.plus.name} at ${peso(PV.plus.price)} / ${per(PV.plus.months)}.`,
+      confirmLabel: to === 'basic' ? 'Cancel membership' : 'Switch at end of period',
       cancelLabel: 'Keep my plan',
       tone: to === 'basic' ? 'warning' : 'neutral',
       successMessage: to === 'basic' ? 'Your membership will not renew.' : 'Plan change scheduled.',
@@ -273,12 +300,12 @@ function ResidentSubscription({ embedded = false }) {
                   <span className={`rounded-full px-3 py-1 text-xs font-semibold ${STATUS[status]?.tone}`}>{STATUS[status]?.label}</span>
                 </div>
                 <div className="mt-4 grid gap-3 sm:grid-cols-3 text-sm">
-                  <div className="rounded-xl bg-brand-bg/70 p-3"><p className="text-xs text-brand-ink/50">Price</p><p className="font-semibold mt-0.5">{plan === 'basic' ? 'Free' : `${peso(PV[plan].price)} / month`}</p></div>
+                  <div className="rounded-xl bg-brand-bg/70 p-3"><p className="text-xs text-brand-ink/50">Price</p><p className="font-semibold mt-0.5">{plan === 'basic' ? 'Free' : `${peso(sub?.price ?? PV[plan].price)} / ${per(PV[plan].months)}`}</p></div>
                   <div className="rounded-xl bg-brand-bg/70 p-3">
                     <p className="text-xs text-brand-ink/50">{sub?.cancel_at_period_end ? 'Access until' : plan !== 'basic' ? 'Next billing date' : 'Renewal'}</p>
                     <p className="font-semibold mt-0.5">{plan === 'basic' ? '—' : sub?.cancel_at_period_end ? fDate(sub.current_period_end) : fDate(sub?.next_billing_date || sub?.current_period_end)}</p>
                   </div>
-                  <div className="rounded-xl bg-brand-bg/70 p-3"><p className="text-xs text-brand-ink/50">Auto-renewal</p><p className="font-semibold mt-0.5">{plan === 'basic' ? '—' : sub?.auto_renew && !sub?.cancel_at_period_end ? 'On (monthly)' : 'Off'}</p></div>
+                  <div className="rounded-xl bg-brand-bg/70 p-3"><p className="text-xs text-brand-ink/50">Auto-renewal</p><p className="font-semibold mt-0.5">{plan === 'basic' ? '—' : sub?.auto_renew && !sub?.cancel_at_period_end ? `On (every ${per(PV[plan].months)})` : PV[plan].recurring ? 'Off' : 'Off (one-time plan)'}</p></div>
                 </div>
 
                 {sub?.pending_plan && <p className="mt-3 text-sm text-brand-ink/70">Changes to <b>OpenUp Plus</b> on {fDate(sub.current_period_end)}.</p>}
@@ -294,7 +321,7 @@ function ResidentSubscription({ embedded = false }) {
                 {(status === 'cancelled' || status === 'expiring_soon') && (
                   <div className="mt-4 rounded-xl bg-rose-50 p-4 text-sm text-rose-900">
                     <p>Your {PV[plan].name} subscription will expire on {fDate(sub.current_period_end)}. You can renew to continue enjoying your premium features.</p>
-                    <button type="button" onClick={resume} className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-brand-primary px-4 py-2 text-xs font-semibold text-white"><IconRefresh size={14} /> Keep my membership</button>
+                    {PV[plan].recurring && <button type="button" onClick={resume} className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-brand-primary px-4 py-2 text-xs font-semibold text-white"><IconRefresh size={14} /> Keep my membership</button>}
                   </div>
                 )}
                 {status === 'expired' && <p className="mt-4 rounded-xl bg-brand-bg/70 p-4 text-sm">Your premium membership has expired. You are now using OpenUp Basic. Your personal wellness records remain safe.</p>}
@@ -331,13 +358,15 @@ function ResidentSubscription({ embedded = false }) {
                 const higher = RANK[key] > RANK[plan];
                 return (
                   <div key={key} className={`relative flex flex-col rounded-3xl border bg-brand-surface p-6 shadow-sm ${isCurrent ? 'ring-2 ring-emerald-400/40 border-emerald-300' : ui.accent}`}>
-                    {ui.featured && !isCurrent && <span className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-brand-primary px-3 py-1 text-[11px] font-semibold text-white">Most popular</span>}
+                    {ui.featured && !isCurrent && <span className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-brand-primary px-3 py-1 text-[11px] font-semibold text-white whitespace-nowrap">{ui.badge}</span>}
                     <div className="flex items-center gap-3">
                       <span className={`flex h-10 w-10 items-center justify-center rounded-2xl ${ui.iconTone}`}><ui.icon size={20} /></span>
                       <p className="font-semibold">{ui.name}</p>
                     </div>
                     {ui.description && <p className="mt-3 text-xs text-brand-ink/60">{ui.description}</p>}
                     <p className="mt-4"><span className="font-display text-4xl font-semibold">{peso(ui.price)}</span> <span className="text-sm text-brand-ink/50">{ui.period}</span></p>
+                    {key !== 'basic' && <p className="text-[11px] text-brand-ink/50 mt-0.5">{ui.recurring ? 'Renews automatically · cancel anytime' : 'One-time payment · no auto-renewal'}</p>}
+                    {ui.suggested_for && <p className="mt-2 text-xs text-brand-ink/60"><b className="font-medium">Suggested for:</b> {ui.suggested_for}</p>}
                     <ul className="mt-5 space-y-2 text-sm flex-1">
                       {ui.features.map((f) => <li key={f} className="flex gap-2"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> {f}</li>)}
                     </ul>
@@ -376,11 +405,11 @@ function ResidentSubscription({ embedded = false }) {
                   <thead>
                     <tr className="border-b border-brand-ink/10 text-xs uppercase tracking-wide text-brand-ink/50">
                       <th className="sticky left-0 bg-brand-surface px-5 py-3 text-left font-semibold">Feature</th>
-                      {['Free', 'Plus', 'Premium'].map((h, i) => <th key={h} className={`px-4 py-3 text-center font-semibold ${['basic', 'plus', 'premium'][i] === plan ? 'text-brand-primary' : ''}`}>{h}</th>)}
+                      {['basic', 'plus', 'premium'].map((k) => PV[k].name.replace(/^OpenUp /, '')).map((h, i) => <th key={`${h}-${i}`} className={`px-4 py-3 text-center font-semibold ${['basic', 'plus', 'premium'][i] === plan ? 'text-brand-primary' : ''}`}>{h}</th>)}
                     </tr>
                   </thead>
                   <tbody>
-                    {COMPARE.map(([f, a, b, c]) => (
+                    {(data.plans?.plus?.features?.length ? compareRows(PV) : COMPARE).map(([f, a, b, c]) => (
                       <tr key={f} className="border-b border-brand-ink/[0.06] last:border-0">
                         <td className="sticky left-0 bg-brand-surface px-5 py-2.5">{f}</td>
                         <td className="px-4 py-2.5 text-center"><Cell v={f === 'Basic AI companion' ? aiText(PV.basic) : a} /></td>
@@ -430,7 +459,7 @@ function ResidentSubscription({ embedded = false }) {
             </div>
 
             <p className="flex items-center justify-center gap-2 text-xs text-brand-ink/50 text-center">
-              <IconShieldCheck size={15} /> Payments are confirmed by the server before any feature is unlocked. Cancel anytime; you keep access until the end of the paid month. See <Link to="/terms" className="underline">Terms</Link>.
+              <IconShieldCheck size={15} /> Payments are confirmed by the server before any feature is unlocked. Cancel anytime; you keep access until the end of the paid period. See <Link to="/terms" className="underline">Terms</Link>.
             </p>
           </>
         )}

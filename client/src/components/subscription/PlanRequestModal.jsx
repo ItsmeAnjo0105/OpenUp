@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { IconX, IconCircleCheck, IconArrowRight, IconAlertTriangle, IconStar } from '@tabler/icons-react';
-import { peso, credits, fmtDate, addMonths, LGU_CORE_MODULES, costPerCredit } from '../../utils/subscriptionStatus';
+import { peso, credits, fmtDate, addMonths, costPerCredit, planModules } from '../../utils/subscriptionStatus';
 import { playClick, playHover } from '../../utils/sound';
 
 // Barangay > Subscription: clicking a plan card opens this. Step 1 shows the
@@ -69,7 +69,9 @@ function PlanRequestModal({ plan, current, hasOpenRequest, onClose, onSubmit }) 
               {costPerCredit(plan) != null && <p><span className="text-brand-ink/55">Cost per Care Credit:</span> ₱{costPerCredit(plan).toLocaleString('en-PH', { maximumFractionDigits: 2 })}</p>}
               <p>
                 <span className="text-brand-ink/55">Counseling sessions:</span>{' '}
-                {plan.estimated_sessions != null
+                {plan.sessions_included != null
+                  ? <b>{Number(plan.sessions_included).toLocaleString()} included</b>
+                  : plan.estimated_sessions != null
                   ? <>{plan.estimated_sessions === 0 ? 'less than 1' : <>about <b>{plan.estimated_sessions}</b></>} (estimate at the current ₱{Number(plan.session_rate.average).toLocaleString()} average rate; actual rates vary)</>
                   : 'Session estimate currently unavailable'}
               </p>
@@ -84,9 +86,9 @@ function PlanRequestModal({ plan, current, hasOpenRequest, onClose, onSubmit }) 
               ))}
             </ul>
 
-            <h3 className="text-sm font-semibold mt-5 mb-2">Included in all LGU plans</h3>
+            <h3 className="text-sm font-semibold mt-5 mb-2">{plan.modules?.length ? 'Modules included in this plan' : 'Included in all LGU plans'}</h3>
             <ul className="grid sm:grid-cols-2 gap-x-4 gap-y-1">
-              {LGU_CORE_MODULES.map((m) => (
+              {planModules(plan).map((m) => (
                 <li key={m} className="flex items-start gap-2 text-xs text-brand-ink/70">
                   <IconCircleCheck size={14} className="text-brand-primary mt-0.5 shrink-0" /> {m}
                 </li>
@@ -152,6 +154,7 @@ function PlanRequestModal({ plan, current, hasOpenRequest, onClose, onSubmit }) 
               <Line label="New subscription price" value={peso(plan.price)} />
               <Line label="Care Credits included" value={credits(plan.care_credits)} />
               <Line label="Subscription duration" value={`${plan.validity_months} months`} />
+              {plan.sessions_included != null && <Line label="Counseling sessions included" value={Number(plan.sessions_included).toLocaleString()} />}
               <Line label="Expected activation" value={expectedStart ? fmtDate(expectedStart) : 'As soon as approved and payment is verified'} />
               {expectedEnd && <Line label="Expected expiration" value={fmtDate(expectedEnd)} />}
             </dl>

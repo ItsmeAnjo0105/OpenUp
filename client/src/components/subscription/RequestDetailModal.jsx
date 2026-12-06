@@ -64,6 +64,7 @@ function RequestDetailModal({ request, onClose, onChanged }) {
           <Line label="Price" value={peso(request.price)} />
           <Line label="Care Credits included" value={credits(request.care_credits)} />
           <Line label="Duration" value={`${request.validity_months} months`} />
+          {request.sessions_included != null && <Line label="Counseling sessions" value={Number(request.sessions_included).toLocaleString()} />}
           <Line label="Request type" value={request.kind === 'renewal' ? 'Renewal' : 'New subscription'} />
           <Line label={request.status === 'activated' ? 'Activated' : 'Expected activation'} value={activationText(request)} />
           {request.period_end && <Line label="Expires" value={fmtDate(request.period_end)} />}

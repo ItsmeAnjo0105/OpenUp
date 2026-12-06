@@ -15,7 +15,7 @@ import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 import {
   SUBSCRIPTION_STATUS_META, REQUEST_STATUS_META, PAYMENT_STATUS_LABEL, HISTORY_LABEL,
-  peso, credits, fmtDate, fmtShortDate, activationText, LGU_CORE_MODULES, costPerCredit, bestValuePlanId,
+  peso, credits, fmtDate, fmtShortDate, activationText, LGU_CORE_MODULES, costPerCredit, bestValuePlanId, planModules, sessionsText,
 } from '../utils/subscriptionStatus';
 
 const SUBMITTED_MESSAGE = 'Your subscription renewal request has been successfully submitted. Your current subscription will remain active while the Admin reviews your request.';
@@ -125,6 +125,9 @@ function LguSubscription() {
   // Cheapest to most expensive, so the tiers read left to right.
   const sortedPlans = [...plans].sort((a, b) => Number(a.price) - Number(b.price));
   const allFeatures = [...new Set(sortedPlans.flatMap((p) => p.features || []))];
+  // Modules can differ per plan (set by the Super Admin); default is the core list.
+  const sameModules = sortedPlans.every((p) => planModules(p).join('|') === LGU_CORE_MODULES.join('|'));
+  const allModules = [...new Set(sortedPlans.flatMap((p) => planModules(p)))];
   const bestValueId = bestValuePlanId(sortedPlans);
 
   return (
@@ -214,6 +217,7 @@ function LguSubscription() {
                 <p className="font-medium flex items-center gap-2 text-sm"><IconHeartHandshake size={18} className="text-brand-primary" /> Care Credits</p>
                 <p className="font-display text-2xl font-semibold mt-2">{credits(sub.remaining_credits)}</p>
                 <p className="text-xs text-brand-ink/55">remaining to give residents{sub.care_credits ? ` · ${credits(sub.care_credits)} included in your plan` : ''}</p>
+                {sub.sessions_included != null && <p className="text-xs text-brand-ink/55">{Number(sub.sessions_included).toLocaleString()} counseling sessions included in your plan</p>}
                 <Link to="/lgu/care-credits" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-brand-primary hover:underline">Manage Care Credits <IconChevronRight size={14} /></Link>
               </section>
 
@@ -223,7 +227,7 @@ function LguSubscription() {
                   <>
                     <p className="font-semibold mt-2">{upcoming.plan_name}</p>
                     <span className={`inline-block mt-1 text-xs font-medium px-2.5 py-0.5 rounded-full ${REQUEST_STATUS_META[upcoming.status].badge}`}>{REQUEST_STATUS_META[upcoming.status].label}</span>
-                    <p className="text-xs text-brand-ink/55 mt-2">{peso(upcoming.price)} · {credits(upcoming.care_credits)} Care Credits · {upcoming.validity_months} months</p>
+                    <p className="text-xs text-brand-ink/55 mt-2">{peso(upcoming.price)} · {credits(upcoming.care_credits)} Care Credits{upcoming.sessions_included != null ? ` · ${Number(upcoming.sessions_included).toLocaleString()} sessions` : ''} · {upcoming.validity_months} months</p>
                     <p className="text-xs text-brand-ink/55">Activation: {activationText(upcoming)} · Payment: {PAYMENT_STATUS_LABEL[upcoming.payment_status]}</p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button onClick={() => { playClick(); setDetailRequestId(upcoming.request_id); }} onMouseEnter={playHover}
@@ -282,7 +286,7 @@ function LguSubscription() {
                 } ${isSelected && !isCurrent ? 'ring-2 ring-brand-primary/40' : ''}`}
               >
                 {p.is_featured && !isCurrent && (
-                  <span className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-brand-primary px-3 py-1 text-[11px] font-semibold text-white flex items-center gap-1"><IconStar size={11} /> Most popular</span>
+                  <span className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-brand-primary px-3 py-1 text-[11px] font-semibold text-white flex items-center gap-1"><IconStar size={11} /> {p.badge_label || 'Most popular'}</span>
                 )}
                 {isCurrent && (
                   <span className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white">Current plan</span>
@@ -306,8 +310,10 @@ function LguSubscription() {
                 </dl>
 
                 <div className="mt-4 rounded-2xl bg-brand-bg/70 p-3">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-ink/45">Approx. counseling sessions</p>
-                  {p.estimated_sessions != null ? (
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-ink/45">{p.sessions_included != null ? 'Counseling sessions included' : 'Approx. counseling sessions'}</p>
+                  {p.sessions_included != null ? (
+                    <p className="font-display text-2xl font-semibold mt-0.5">{Number(p.sessions_included).toLocaleString()}</p>
+                  ) : p.estimated_sessions != null ? (
                     <>
                       <p className="font-display text-2xl font-semibold mt-0.5">{p.estimated_sessions === 0 ? 'Less than 1' : `≈ ${p.estimated_sessions.toLocaleString()}`}</p>
                       <p className="text-[11px] text-brand-ink/55">Estimate at the current ₱{Number(p.session_rate.average).toLocaleString()} average rate of {p.session_rate.count} verified psychologist{p.session_rate.count === 1 ? '' : 's'}. Actual rates vary.</p>
@@ -321,11 +327,22 @@ function LguSubscription() {
 
                 <ul className="mt-4 space-y-2 text-sm flex-1">
                   {(p.features || []).map((f) => <li key={f} className="flex gap-2"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> {f}</li>)}
-                  <li className="flex gap-2 text-brand-ink/75"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> All {LGU_CORE_MODULES.length} core LGU modules</li>
+                  {p.modules?.length ? (
+                    <li className="text-brand-ink/75">
+                      <details onClick={(e) => e.stopPropagation()}>
+                        <summary className="flex gap-2 cursor-pointer list-none"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> {p.modules.length} LGU module{p.modules.length === 1 ? '' : 's'} included <span className="text-xs text-brand-primary">(view)</span></summary>
+                        <ul className="mt-1.5 ml-6 space-y-1 text-xs list-disc">{p.modules.map((m) => <li key={m}>{m}</li>)}</ul>
+                      </details>
+                    </li>
+                  ) : (
+                    <li className="flex gap-2 text-brand-ink/75"><IconCheck size={17} className="text-emerald-600 shrink-0 mt-0.5" /> All {LGU_CORE_MODULES.length} core LGU modules</li>
+                  )}
                 </ul>
                 <div className="mt-5">
                   {isUpcoming ? (
                     <span className="block text-center text-sm font-medium px-3 py-2.5 rounded-full bg-teal-50 text-teal-700">{REQUEST_STATUS_META[upcoming.status].label}</span>
+                  ) : isCurrent && p.is_renewable === false ? (
+                    <span className="block text-center text-sm font-medium px-3 py-2.5 rounded-full bg-brand-bg text-brand-ink/60" title="Choose a different plan for your next term">This plan can't be renewed</span>
                   ) : (
                     <button
                       type="button"
@@ -345,7 +362,7 @@ function LguSubscription() {
         </div>
 
         {/* ---------------- Included in every plan ---------------- */}
-        {sortedPlans.length > 0 && (
+        {sortedPlans.length > 0 && sameModules && (
           <section className="bg-brand-surface rounded-2xl shadow-sm p-5 sm:p-6">
             <p className="font-display text-lg font-semibold flex items-center gap-2"><IconShieldCheck size={20} className="text-brand-primary" /> Included in All LGU Plans</p>
             <p className="text-sm text-brand-ink/60 mt-1">Every plan gives your barangay the same full platform. Plans differ only in Care Credits, duration and price.</p>
@@ -373,9 +390,12 @@ function LguSubscription() {
                   <CompareRow label="Cost per Care Credit" plans={sortedPlans} cell={(p) => (costPerCredit(p) != null
                     ? <span className={bestValueId === p.plan_id ? 'font-semibold text-amber-700' : ''}>₱{costPerCredit(p).toLocaleString('en-PH', { maximumFractionDigits: 2 })}{bestValueId === p.plan_id ? ' · best value' : ''}</span> : '—')} />
                   <CompareRow label="Subscription validity" plans={sortedPlans} cell={(p) => `${p.validity_months} months`} />
-                  <CompareRow label="Estimated counseling sessions" plans={sortedPlans} cell={(p) => (p.estimated_sessions == null ? 'Unavailable' : p.estimated_sessions === 0 ? 'Less than 1' : `≈ ${p.estimated_sessions.toLocaleString()}`)} />
-                  {['All LGU core modules', 'Resident wellness monitoring', 'Risk alerts and case management', 'Reports and exports', 'AI wellness monitoring', 'Data governance'].map((row) => (
-                    <CompareRow key={row} label={row} plans={sortedPlans} cell={() => <IconCheck size={18} className="mx-auto text-emerald-600" aria-label="Included" />} />
+                  <CompareRow label="Counseling sessions" plans={sortedPlans} cell={(p) => sessionsText(p) ?? 'Unavailable'} />
+                  <CompareRow label="Renewal" plans={sortedPlans} cell={(p) => (p.is_renewable === false ? 'Not renewable' : 'Renewable')} />
+                  {allModules.map((m) => (
+                    <CompareRow key={`m-${m}`} label={m} plans={sortedPlans} cell={(p) => (planModules(p).includes(m)
+                      ? <IconCheck size={18} className="mx-auto text-emerald-600" aria-label="Included" />
+                      : <span className="text-xs text-brand-ink/35" aria-label="Not included">—</span>)} />
                   ))}
                   {allFeatures.map((f) => (
                     <CompareRow key={f} label={f} plans={sortedPlans} cell={(p) => ((p.features || []).includes(f)

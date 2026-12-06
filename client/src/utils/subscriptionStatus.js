@@ -108,6 +108,15 @@ export const LGU_CORE_MODULES = [
 
 // Pesos per Care Credit (a plan's credits are budget at 1 credit = PHP 1, so
 // for current plans this is the price paid per peso of Care Credit budget).
+// A plan's modules: its own list if the Super Admin set one, else the core list.
+export const planModules = (p) => (Array.isArray(p?.modules) && p.modules.length ? p.modules : LGU_CORE_MODULES);
+// "60 sessions" when the admin set a number, otherwise the automatic estimate.
+export function sessionsText(p) {
+  if (p?.sessions_included != null) return Number(p.sessions_included).toLocaleString();
+  if (p?.estimated_sessions == null) return null;
+  return p.estimated_sessions === 0 ? 'Less than 1' : `≈ ${p.estimated_sessions.toLocaleString()}`;
+}
+
 export const costPerCredit = (p) => (Number(p.care_credits) > 0 ? Number(p.price) / Number(p.care_credits) : null);
 
 // "Best value": the single plan with the lowest cost per Care Credit (no badge on a tie).

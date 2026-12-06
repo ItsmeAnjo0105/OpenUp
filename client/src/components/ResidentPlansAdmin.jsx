@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { IconDiamond } from '@tabler/icons-react';
 import { API_URL } from '../config';
-import ResidentPlanEditor from './ResidentPlanEditor';
 
 // Super Admin, read-only: residents' personal plans (Basic/Plus/Premium) and
 // their transactions. No wellness records are shown here, and there is no way
@@ -22,9 +21,8 @@ function ResidentPlansAdmin() {
 
   return (
     <section className="mt-10">
-      <h2 className="font-display text-base font-semibold flex items-center gap-2"><IconDiamond size={18} className="text-brand-primary" /> Resident personal plans</h2>
-      <p className="text-xs text-brand-ink/55 mb-3">Edit the resident plans below. Members and transactions are read-only. Separate from barangay subscriptions and Care Credits.</p>
-      <ResidentPlanEditor />
+      <h2 className="font-display text-base font-semibold flex items-center gap-2"><IconDiamond size={18} className="text-brand-primary" /> Resident memberships &amp; transactions</h2>
+      <p className="text-xs text-brand-ink/55 mb-3">Read-only. Edit the resident plans under Subscription plans → Resident plans. Separate from barangay subscriptions and Care Credits.</p>
       {error && <p className="text-sm text-red-600">{error}</p>}
       {!data && !error && <p className="text-sm text-brand-ink/50">Loading…</p>}
       {data?.available === false && <p className="text-sm text-brand-ink/50">Resident subscriptions are not set up yet.</p>}

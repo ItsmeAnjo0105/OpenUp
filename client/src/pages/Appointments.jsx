@@ -223,7 +223,11 @@ function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFee
   return (
     <div id={`appt-${b.booking_id}`} className={`bg-brand-surface rounded-2xl shadow-sm p-5 border-2 transition-colors ${highlighted ? 'border-brand-primary' : 'border-transparent'}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div className="min-w-0">
+        <div className="min-w-0 flex items-start gap-3">
+          {b.Psychologist?.profile_photo_url
+            ? <img src={b.Psychologist.profile_photo_url} alt="" className="w-11 h-11 rounded-full object-cover shrink-0" />
+            : <span className="w-11 h-11 rounded-full bg-brand-primary text-white flex items-center justify-center text-sm font-semibold shrink-0">{name.replace(/^Dr\.?\s+/i, '').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}</span>}
+          <div className="min-w-0">
           <p className="font-semibold text-brand-ink">{name}</p>
           <p className="text-sm text-brand-ink/70 mt-1 flex items-center gap-1.5"><IconCalendarEvent size={15} /> {dateLong(b.schedule)}</p>
           <p className="text-sm text-brand-ink/70 flex items-center gap-1.5"><IconClock size={15} /> {formatTimeRange(b.schedule)}</p>
@@ -231,6 +235,7 @@ function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFee
             {b.consultation_mode === 'face_to_face' ? <IconBuildingHospital size={15} /> : <IconVideo size={15} />}
             {CONSULTATION_MODE_LABEL[b.consultation_mode] || 'Online'} · <IconCash size={15} /> {peso(fee)}
           </p>
+          </div>
         </div>
         <span className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${meta.card}`}>
           {status === 'cancelled' && b.cancellation_reason === 'payment_deadline' ? 'Cancelled – Payment Deadline Expired'

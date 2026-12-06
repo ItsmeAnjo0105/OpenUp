@@ -25,11 +25,16 @@
 
 // Fallback when Resident_Plan (db/plan_details.sql) is not set up; the live,
 // admin-editable plans are read by getPlans().
+const PLAN_DEFAULTS = { duration_months: 1, billing_type: 'recurring', suggested_for: null };
 const DEFAULT_PLANS = {
-  basic: { key: 'basic', name: 'OpenUp Basic', description: 'Essential mental wellness support, free for every resident.', price: 0, ai_daily: 25, features: [], is_featured: false, is_active: true },
-  plus: { key: 'plus', name: 'OpenUp Plus', description: 'More tools to understand your wellness and build healthy habits.', price: 99, ai_daily: 200, features: [], is_featured: true, is_active: true },
-  premium: { key: 'premium', name: 'OpenUp Premium', description: 'The most complete set of insights, reports and reflection tools.', price: 199, ai_daily: null, features: [], is_featured: false, is_active: true }, // ai_daily null = unlimited
+  basic: { key: 'basic', name: 'OpenUp Basic', description: 'Essential mental wellness support, free for every resident.', price: 0, ai_daily: 25, features: [], is_featured: false, is_active: true, badge_label: 'Most popular', ...PLAN_DEFAULTS },
+  plus: { key: 'plus', name: 'OpenUp Plus', description: 'More tools to understand your wellness and build healthy habits.', price: 99, ai_daily: 200, features: [], is_featured: true, is_active: true, badge_label: 'Most popular', ...PLAN_DEFAULTS },
+  premium: { key: 'premium', name: 'OpenUp Premium', description: 'The most complete set of insights, reports and reflection tools.', price: 199, ai_daily: null, features: [], is_featured: false, is_active: true, badge_label: 'Most popular', ...PLAN_DEFAULTS }, // ai_daily null = unlimited
 };
+// "1 month", "3 months", "1 year"
+const periodText = (m) => (m === 12 ? '1 year' : `${m} month${m === 1 ? '' : 's'}`);
+// Frozen copy of the plan on each payment, so later edits never rewrite history.
+const planSnapshot = (p) => ({ key: p.key, name: p.name, price: p.price, duration_months: p.duration_months, billing_type: p.billing_type, ai_daily: p.ai_daily, features: p.features, captured_at: new Date().toISOString() });
 const RANK = { basic: 0, plus: 1, premium: 2 };
 const REMINDER_DAYS = 3;
 const GRACE_DAYS = 3;
@@ -39,11 +44,11 @@ const missing = (e) => /Resident_Subscription|schema cache|does not exist/i.test
 const peso = (n) => `₱${Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 const phDay = (d) => new Date(d).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'long' });
 
-// Same day next month (31 Jan -> 28/29 Feb).
-function addMonth(date) {
+// Same day N months later (31 Jan + 1 -> 28/29 Feb).
+function addMonth(date, months = 1) {
   const d = new Date(date);
   const day = d.getUTCDate();
-  const r = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()));
+  const r = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1, d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()));
   const last = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth() + 1, 0)).getUTCDate();
   r.setUTCDate(Math.min(day, last));
   return r;
@@ -87,6 +92,8 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
         key: p.plan_key, name: p.name, description: p.description || '', price: Number(p.price),
         ai_daily: p.ai_daily_limit == null ? null : Number(p.ai_daily_limit), features: p.features || [],
         is_featured: Boolean(p.is_featured), is_active: p.plan_key === 'basic' ? true : Boolean(p.is_active),
+        duration_months: Number(p.duration_months) || 1, billing_type: p.billing_type === 'one_time' ? 'one_time' : 'recurring',
+        badge_label: p.badge_label ?? DEFAULT_PLANS[p.plan_key]?.badge_label ?? null, suggested_for: p.suggested_for || null,
       };
     }
     planCache = { at: Date.now(), value };
@@ -94,6 +101,15 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
   }
   const notify = (userId, title, body) => sendNotifications([{ user_id: userId, type: 'system', title, body, link: '/resident/subscription', read: false }]).catch(() => {});
   const event = (residentId, ev, fromPlan, toPlan, note) => supabase.from('Resident_Subscription_Event').insert([{ resident_id: residentId, event: ev, from_plan: fromPlan || null, to_plan: toPlan || null, note: note || null }]).then(() => {});
+
+  async function insertPayment(row) {
+    const r = await supabase.from('Resident_Subscription_Payment').insert([row]).select('*').single();
+    if (r.error && /plan_snapshot|schema cache/i.test(r.error.message)) {
+      const { plan_snapshot: _omit, ...slim } = row;
+      return supabase.from('Resident_Subscription_Payment').insert([slim]).select('*').single();
+    }
+    return r;
+  }
 
   async function getSub(residentId) {
     const { data, error } = await supabase.from('Resident_Subscription').select('*').eq('resident_id', residentId).maybeSingle();
@@ -123,12 +139,14 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
     if (pay.kind === 'upgrade') {
       patch = { plan: pay.plan, price: plan.price, status: 'active', pending_plan: null, cancel_at_period_end: false, auto_renew: true, cancelled_at: null, payment_method: method };
     } else if (pay.kind === 'renewal') {
-      patch = { plan: pay.plan, price: plan.price, status: 'active', current_period_start: pay.period_start, current_period_end: pay.period_end, next_billing_date: pay.period_end, pending_plan: null, grace_until: null, payment_method: method };
+      patch = { plan: pay.plan, price: Number(pay.amount) || plan.price, status: 'active', current_period_start: pay.period_start, current_period_end: pay.period_end, next_billing_date: pay.period_end, pending_plan: null, grace_until: null, payment_method: method };
     } else {
-      const end = addMonth(now);
+      const months = pay.plan_snapshot?.duration_months || plan.duration_months || 1;
+      const recurring = (pay.plan_snapshot?.billing_type || plan.billing_type) !== 'one_time';
+      const end = addMonth(now, months);
       await supabase.from('Resident_Subscription_Payment').update({ period_start: now.toISOString(), period_end: end.toISOString() }).eq('payment_id', paymentId);
       patch = {
-        plan: pay.plan, price: plan.price, status: 'active', auto_renew: true, cancel_at_period_end: false, pending_plan: null,
+        plan: pay.plan, price: Number(pay.amount) || plan.price, status: 'active', auto_renew: recurring, cancel_at_period_end: false, pending_plan: null,
         started_at: sub?.started_at && sub.status === 'active' ? sub.started_at : now.toISOString(),
         current_period_start: now.toISOString(), current_period_end: end.toISOString(), next_billing_date: end.toISOString(),
         grace_until: null, cancelled_at: null, renewal_reminder_for: null, payment_method: method,
@@ -165,11 +183,11 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
       }
       // Monthly auto-renewal.
       const plan = current.pending_plan || current.plan;
-      const nextEnd = addMonth(new Date(end));
-      const { data: pay } = await supabase.from('Resident_Subscription_Payment').insert([{
+      const nextEnd = addMonth(new Date(end), PLANS[plan].duration_months || 1);
+      const { data: pay } = await insertPayment({
         resident_id: current.resident_id, plan, kind: 'renewal', amount: PLANS[plan].price, status: 'pending',
-        period_start: new Date(end).toISOString(), period_end: nextEnd.toISOString(),
-      }]).select('*').single();
+        period_start: new Date(end).toISOString(), period_end: nextEnd.toISOString(), plan_snapshot: planSnapshot(PLANS[plan]),
+      });
       if (mode === 'demo') {
         const r = await applyPaid(pay.payment_id, 'demo');
         return r?.subscription || current;
@@ -194,7 +212,7 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
       if (current.cancel_at_period_end || !current.auto_renew) {
         notify(current.resident_id, `Your ${PLANS[current.plan].name} membership ends soon`, `Your ${PLANS[current.plan].name} subscription will expire on ${phDay(end)}. You can renew to continue enjoying your premium features.`);
       } else {
-        notify(current.resident_id, `${plan.name} renews on ${phDay(end)}`, `Your membership renews automatically for ${peso(plan.price)}${mode === 'demo' ? ' (demo payment)' : ''}. You can cancel anytime before then from Subscription Plans.`);
+        notify(current.resident_id, `${plan.name} renews on ${phDay(end)}`, `Your membership renews automatically for ${peso(plan.price)} (${periodText(plan.duration_months || 1)}). You can cancel anytime before then from Subscription Plans.`);
       }
       current = await updateSub(current.resident_id, { renewal_reminder_for: current.current_period_end });
     }
@@ -270,7 +288,7 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
     const uid = req.user.user_id;
     const target = req.body?.plan;
     if (!['plus', 'premium'].includes(target)) return res.status(400).json({ error: 'Choose OpenUp Plus or Premium.' });
-    if (req.body?.accept_terms !== true) return res.status(400).json({ error: 'Please agree to the monthly auto-renewal terms first.' });
+    if (req.body?.accept_terms !== true) return res.status(400).json({ error: 'Please agree to the plan terms first.' });
     if (!PLANS[target].is_active) return res.status(409).json({ error: `${PLANS[target].name} is not available right now.` });
     const mode = paymentMode();
     if (mode === 'none') return res.status(503).json({ error: 'Online payment is not set up yet.' });
@@ -300,17 +318,18 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
       await updateSub(uid, { plan: target, price: PLANS[target].price, status: 'pending_payment', pending_plan: null, cancel_at_period_end: false, grace_until: null });
     }
 
-    const { data: pay, error } = await supabase.from('Resident_Subscription_Payment').insert([{
+    const { data: pay, error } = await insertPayment({
       resident_id: uid, plan: target, kind, amount, status: 'pending',
       period_start: kind === 'upgrade' ? sub.current_period_start : null, period_end: kind === 'upgrade' ? sub.current_period_end : null,
-    }]).select('*').single();
+      plan_snapshot: planSnapshot(PLANS[target]),
+    });
     if (error) return res.status(500).json({ error: error.message });
 
     if (mode === 'demo') return res.status(201).json({ payment_id: pay.payment_id, amount: Number(pay.amount), kind, mode });
     try {
       const session = await paymongoRequest('POST', '/checkout_sessions', { data: { attributes: {
         send_email_receipt: true, show_description: true, show_line_items: true,
-        line_items: [{ currency: 'PHP', amount: Math.round(Number(pay.amount) * 100), name: `${PLANS[target].name} — ${kind === 'upgrade' ? 'upgrade for the rest of this month' : '1 month'}`, quantity: 1 }],
+        line_items: [{ currency: 'PHP', amount: Math.round(Number(pay.amount) * 100), name: `${PLANS[target].name} — ${kind === 'upgrade' ? 'upgrade for the rest of this period' : periodText(PLANS[target].duration_months)}`, quantity: 1 }],
         payment_method_types: ['card', 'gcash', 'paymaya'],
         success_url: `${frontendUrl()}/resident/subscription?payment=${pay.payment_id}`,
         cancel_url: `${frontendUrl()}/resident/subscription?payment=${pay.payment_id}&cancelled=1`,
@@ -368,7 +387,7 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
     try {
       const session = await paymongoRequest('POST', '/checkout_sessions', { data: { attributes: {
         send_email_receipt: true, show_line_items: true,
-        line_items: [{ currency: 'PHP', amount: Math.round(Number(pay.amount) * 100), name: `${PLANS[pay.plan].name} — monthly renewal`, quantity: 1 }],
+        line_items: [{ currency: 'PHP', amount: Math.round(Number(pay.amount) * 100), name: `${PLANS[pay.plan].name} — renewal (${periodText(PLANS[pay.plan].duration_months)})`, quantity: 1 }],
         payment_method_types: ['card', 'gcash', 'paymaya'],
         success_url: `${frontendUrl()}/resident/subscription?payment=${pay.payment_id}`,
         cancel_url: `${frontendUrl()}/resident/subscription?payment=${pay.payment_id}&cancelled=1`,
@@ -422,8 +441,9 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
     let sub;
     try { sub = await process(await getSub(uid)); } catch (e) { return res.status(missing(e) ? 503 : 500).json({ error: missing(e) ? MIGRATION : e.message }); }
     if (planOf(sub) === 'basic' || sub.status !== 'active') return res.status(409).json({ error: 'There is no active membership to keep.' });
+    if ((await getPlans())[sub.plan]?.billing_type === 'one_time') return res.status(409).json({ error: 'This plan is a one-time payment and does not renew automatically. You can subscribe again when it ends.' });
     await updateSub(uid, { cancel_at_period_end: false, auto_renew: true, pending_plan: null, cancelled_at: null });
-    await event(uid, 'resumed', sub.plan, sub.plan, 'Monthly auto-renewal turned back on.');
+    await event(uid, 'resumed', sub.plan, sub.plan, 'Auto-renewal turned back on.');
     res.json({ ok: true });
   });
 
@@ -459,7 +479,8 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
 
   app.get('/admin/resident-plans', requireAuth, requireRole('admin'), async (req, res) => {
     const { error } = await supabase.from('Resident_Plan').select('plan_key').limit(1);
-    res.json({ editable: !error, plans: await getPlans(true) });
+    const { error: colErr } = await supabase.from('Resident_Plan').select('duration_months, billing_type, badge_label, suggested_for').limit(1);
+    res.json({ editable: !error, full_editing: !colErr, plans: await getPlans(true) });
   });
 
   // PATCH /admin/resident-plans/:key -- name, description, price, AI daily limit,
@@ -493,18 +514,34 @@ function createResidentSubscriptions({ supabase, app, requireAuth, requireRole, 
       if (!Array.isArray(b.features)) return res.status(400).json({ error: 'Benefits must be a list.' });
       patch.features = b.features.map((x) => String(x).trim().slice(0, 80)).filter(Boolean).slice(0, 12);
     }
+    if (b.duration_months !== undefined && key !== 'basic') {
+      const m = Number(b.duration_months);
+      if (!Number.isInteger(m) || m < 1 || m > 12) return res.status(400).json({ error: 'Duration must be 1–12 months.' });
+      patch.duration_months = m;
+    }
+    if (b.billing_type !== undefined && key !== 'basic') {
+      if (!['recurring', 'one_time'].includes(b.billing_type)) return res.status(400).json({ error: 'Payment type must be recurring or one-time.' });
+      patch.billing_type = b.billing_type;
+    }
+    if (b.badge_label !== undefined) patch.badge_label = String(b.badge_label || '').trim().slice(0, 24) || null;
+    if (b.suggested_for !== undefined) patch.suggested_for = String(b.suggested_for || '').trim().slice(0, 120) || null;
     if (b.is_featured !== undefined) patch.is_featured = Boolean(b.is_featured);
     if (b.is_active !== undefined) {
       if (key === 'basic' && !b.is_active) return res.status(400).json({ error: 'OpenUp Basic must stay available.' });
       patch.is_active = Boolean(b.is_active);
     }
     const { data, error } = await supabase.from('Resident_Plan').update(patch).eq('plan_key', key).select('*').maybeSingle();
-    if (error) return res.status(missing(error) || /Resident_Plan/.test(error.message) ? 503 : 500).json({ error: /Resident_Plan/.test(error.message) ? 'Run db/plan_details.sql to make resident plans editable.' : error.message });
+    if (error) {
+      if (/duration_months|billing_type|badge_label|suggested_for|schema cache/i.test(error.message)) return res.status(503).json({ error: 'Run db/subscription_plan_management.sql in Supabase to save duration, payment type, badge and "Suggested for".' });
+      return res.status(missing(error) || /Resident_Plan/.test(error.message) ? 503 : 500).json({ error: /Resident_Plan/.test(error.message) ? 'Run db/plan_details.sql to make resident plans editable.' : error.message });
+    }
     if (!data) return res.status(404).json({ error: 'Plan not found.' });
     // Only one "Most popular" resident plan at a time.
     if (patch.is_featured) await supabase.from('Resident_Plan').update({ is_featured: false }).neq('plan_key', key);
     planCache = { at: 0, value: null };
     writeAudit({ actor: req.user, action: `Edited resident plan ${key}`, resourceType: 'resident_plan', resourceId: key });
+    const { error: colErr } = await supabase.from('Resident_Plan').select('duration_months').limit(1);
+    res.set('X-Plan-Columns', colErr ? 'missing' : 'ok');
     res.json({ plans: await getPlans(true) });
   });
 

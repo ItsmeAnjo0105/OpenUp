@@ -7,6 +7,9 @@ import {
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import ResidentPlansAdmin from '../components/ResidentPlansAdmin';
+import ResidentPlanEditor from '../components/ResidentPlanEditor';
+import { LGU_CORE_MODULES, costPerCredit } from '../utils/subscriptionStatus';
+import { showToast } from '../utils/toast';
 import FinanceDashboard from '../components/finance/FinanceDashboard';
 import ConfirmDialog from '../components/ConfirmDialog';
 import SubscriptionPlanModal from '../components/SubscriptionPlanModal';
@@ -42,6 +45,7 @@ function AdminSubscriptions() {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [planModal, setPlanModal] = useState(null); // { plan } | { plan: null } for create | null
+  const [planTab, setPlanTab] = useState('lgu'); // 'lgu' | 'resident'
   const [detailBarangayId, setDetailBarangayId] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [requests, setRequests] = useState([]);
@@ -167,24 +171,34 @@ function AdminSubscriptions() {
 
   const deletePlan = (plan) => {
     setConfirmDialog({
-      title: 'Remove this plan?',
-      message: `"${plan.name}" will be taken off the catalog. Barangays already on it keep their current terms.`,
-      confirmLabel: 'Remove',
+      title: 'Delete this plan?',
+      message: `"${plan.name}" will be permanently removed from the catalog. This is only allowed when no barangay is currently on it and no request is waiting for it. Past subscriptions, payments and issued Care Credits keep their own records.`,
+      confirmLabel: 'Delete plan',
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch(`${API_URL}/admin/subscription-plans/${plan.plan_id}`, { method: 'DELETE', headers: authHeader() });
-        if (res.ok) load();
+        try {
+          const res = await fetch(`${API_URL}/admin/subscription-plans/${plan.plan_id}`, { method: 'DELETE', headers: authHeader() });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) { setToast({ tone: 'error', text: data.error || 'Could not delete the plan.' }); return; }
+          setToast({ tone: 'success', text: `${plan.name} was deleted.` });
+          load();
+        } catch { setToast({ tone: 'error', text: 'Could not reach the server.' }); }
       },
     });
   };
 
   const togglePlanActive = async (plan) => {
     playClick();
-    await fetch(`${API_URL}/admin/subscription-plans/${plan.plan_id}`, {
-      method: 'PATCH',
-      headers: { ...authHeader(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ is_active: !plan.is_active }),
-    });
+    try {
+      const res = await fetch(`${API_URL}/admin/subscription-plans/${plan.plan_id}`, {
+        method: 'PATCH',
+        headers: { ...authHeader(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_active: !plan.is_active }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setToast({ tone: 'error', text: data.error || 'Could not update the plan.' }); return; }
+      setToast({ tone: 'success', text: `${plan.name} is now ${plan.is_active ? 'inactive' : 'active'}.` });
+    } catch { setToast({ tone: 'error', text: 'Could not reach the server.' }); }
     load();
   };
 
@@ -323,34 +337,56 @@ function AdminSubscriptions() {
         )}
       </section>
 
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="font-display text-base font-semibold">Subscription plans</h2>
-        <button
-          onClick={() => { playClick(); setPlanModal({ plan: null }); }}
-          onMouseEnter={playHover}
-          className="interactive text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white flex items-center gap-1"
-        >
-          <IconPlus size={14} /> New plan
-        </button>
+      <section aria-labelledby="plans-title" className="mb-8">
+      <div className="flex flex-wrap items-center gap-3 mb-3">
+        <h2 id="plans-title" className="font-display text-base font-semibold">Subscription plans</h2>
+        <div role="tablist" aria-label="Plan type" className="flex rounded-full bg-brand-ink/5 p-1">
+          {[['lgu', 'LGU / Barangay plans'], ['resident', 'Resident plans']].map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={planTab === k} onClick={() => { playClick(); setPlanTab(k); }}
+              className={`text-xs font-medium px-3.5 py-1.5 rounded-full ${planTab === k ? 'bg-brand-surface shadow-sm text-brand-ink' : 'text-brand-ink/60'}`}>{l}</button>
+          ))}
+        </div>
+        {planTab === 'lgu' && (
+          <button
+            onClick={() => { playClick(); setPlanModal({ plan: null }); }}
+            onMouseEnter={playHover}
+            className="interactive ml-auto text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white flex items-center gap-1"
+          >
+            <IconPlus size={14} /> New barangay plan
+          </button>
+        )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      {planTab === 'resident' ? (
+        <div>
+          <p className="text-xs text-brand-ink/55 mb-3">Residents' personal plans (OpenUp Basic, Plus and Premium). Members keep what they paid for; a new price or duration applies to new subscriptions and each member's next renewal.</p>
+          <ResidentPlanEditor />
+        </div>
+      ) : (
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {plans.map((p) => (
           <div
             key={p.plan_id}
             className={`relative bg-brand-surface rounded-2xl shadow-sm p-5 ${!p.is_active ? 'opacity-50' : ''} ${p.is_featured ? 'ring-2 ring-brand-primary' : ''}`}
           >
             {p.is_featured && (
-              <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[10px] font-semibold px-2.5 py-1 rounded-full bg-brand-primary text-white">
-                Most Popular
+              <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[10px] font-semibold px-2.5 py-1 rounded-full bg-brand-primary text-white whitespace-nowrap">
+                {p.badge_label || 'Most Popular'}
               </span>
             )}
             <p className="text-sm font-semibold mt-1">{p.name}</p>
             <p className="text-xs text-brand-ink/50 mt-1 min-h-8">{p.description}</p>
-            <p className="text-lg font-semibold mt-2">₱{Number(p.price).toLocaleString()}<span className="text-xs font-normal text-brand-ink/40"> /plan</span></p>
-            <p className="text-xs text-brand-ink/60 mt-1">{Number(p.care_credits).toLocaleString()} Care Credits</p>
-            <p className="text-xs text-brand-ink/50">Valid for {p.validity_months} months</p>
-            {!p.is_active && <p className="text-[10px] text-amber-600 font-medium mt-1">Hidden from barangays</p>}
+            <p className="text-lg font-semibold mt-2">₱{Number(p.price).toLocaleString()}<span className="text-xs font-normal text-brand-ink/40"> / {p.validity_months} mo</span></p>
+            <dl className="mt-2 space-y-0.5 text-xs">
+              <div className="flex justify-between gap-2"><dt className="text-brand-ink/50">Care Credits</dt><dd className="font-medium">{Number(p.care_credits).toLocaleString()}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-brand-ink/50">Per credit</dt><dd className="font-medium">{costPerCredit(p) != null ? `₱${costPerCredit(p).toLocaleString('en-PH', { maximumFractionDigits: 2 })}` : '—'}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-brand-ink/50">Counseling sessions</dt><dd className="font-medium">{p.sessions_included != null ? Number(p.sessions_included).toLocaleString() : p.estimated_sessions != null ? `≈ ${p.estimated_sessions.toLocaleString()} (est.)` : '—'}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-brand-ink/50">Modules</dt><dd className="font-medium">{p.modules?.length ? `${p.modules.length} custom` : `All ${LGU_CORE_MODULES.length} core`}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-brand-ink/50">Benefits</dt><dd className="font-medium">{(p.features || []).length}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-brand-ink/50">Renewal</dt><dd className="font-medium">{p.is_renewable === false ? 'Not renewable' : 'Renewable'}</dd></div>
+            </dl>
+            {p.suggested_for && <p className="text-[11px] text-brand-ink/50 mt-1.5 line-clamp-2">For: {p.suggested_for}</p>}
+            {!p.is_active && <p className="text-[10px] text-amber-600 font-medium mt-1">Inactive · hidden from barangays</p>}
             <div className="flex gap-2 mt-3">
               <button
                 onClick={() => { playClick(); setPlanModal({ plan: p }); }}
@@ -373,11 +409,12 @@ function AdminSubscriptions() {
                 onMouseEnter={playHover}
                 className="interactive flex-1 text-xs font-medium px-2 py-1.5 rounded-full border border-brand-ink/20"
               >
-                {p.is_active ? 'Hide' : 'Show'}
+                {p.is_active ? 'Deactivate' : 'Activate'}
               </button>
               <button
                 onClick={() => { playClick(); deletePlan(p); }}
                 onMouseEnter={playHover}
+                aria-label={`Delete ${p.name}`} title="Delete plan"
                 className="interactive text-xs font-medium px-2 py-1.5 rounded-full border border-red-300 text-red-600"
               >
                 <IconTrash size={13} />
@@ -386,6 +423,8 @@ function AdminSubscriptions() {
           </div>
         ))}
       </div>
+      )}
+      </section>
 
       <div ref={barangaysRef} className="scroll-mt-6 flex flex-wrap items-center gap-2 mb-3">
         <h2 className="font-display text-base font-semibold mr-2">Barangay subscriptions</h2>
@@ -455,8 +494,9 @@ function AdminSubscriptions() {
       {planModal && (
         <SubscriptionPlanModal
           plan={planModal.plan}
+          sessionRate={plans[0]?.session_rate}
           onClose={() => setPlanModal(null)}
-          onSaved={() => { setPlanModal(null); load(); }}
+          onSaved={(saved) => { setPlanModal(null); showToast(`${saved?.name || 'Plan'} ${planModal.plan ? 'updated' : 'created'}.`); load(); }}
         />
       )}
 

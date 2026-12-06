@@ -1078,8 +1078,13 @@ app.patch('/psychologists/me', requireAuth, requireRole('psychologist'), async (
       updates[key] = v === '' ? null : v;
     }
   }
-  if (updates.contact_number && !/^[0-9+()-s]{7,30}$/.test(updates.contact_number)) {
-    return res.status(400).json({ error: 'Enter a valid contact number' });
+  // Digits with optional spaces, dashes, dots, parentheses and a leading +
+  // ("0917 123 4567", "+63 917-123-4567"). The old pattern had a stray range
+  // ")-s" instead of "\s", so any number typed with spaces made the WHOLE
+  // profile save fail.
+  if (updates.contact_number && (!/^\+?[0-9()\s.-]{7,30}$/.test(updates.contact_number)
+    || (updates.contact_number.match(/\d/g) || []).length < 7)) {
+    return res.status(400).json({ error: 'Enter a valid contact number (digits, spaces, dashes or a leading +), e.g. 0917 123 4567.' });
   }
   if (b.consultation_types !== undefined) {
     const list = cleanList(b.consultation_types, 2);
@@ -1247,6 +1252,27 @@ async function getOwnBarangayId(userId) {
   return data?.barangay_id || null;
 }
 
+// Plan details frozen at request / activation time, so a later catalog edit
+// never changes what a barangay already requested or is subscribed to.
+function lguPlanSnapshot(plan) {
+  return {
+    plan_id: plan.plan_id, name: plan.name, description: plan.description || null,
+    price: Number(plan.price), care_credits: Number(plan.care_credits), validity_months: Number(plan.validity_months),
+    sessions_included: plan.sessions_included ?? null, modules: plan.modules || null, features: plan.features || [],
+    suggested_for: plan.suggested_for || null, captured_at: new Date().toISOString(),
+  };
+}
+// Columns added by db/subscription_plan_management.sql. Until it runs, writes
+// retry without them so nothing else breaks.
+const PLAN_MGMT_COLUMNS = /sessions_included|plan_snapshot|modules|badge_label|is_renewable|updated_at|schema cache/i;
+async function withPlanColumns(run, row, optional) {
+  const first = await run(row);
+  if (!first.error || !PLAN_MGMT_COLUMNS.test(first.error.message)) return first;
+  const slim = { ...row };
+  optional.forEach((k) => delete slim[k]);
+  return run(slim);
+}
+
 // Shared by both the admin "assign"/"renew" actions and the barangay's own
 // "Subscribe Now" -- puts a barangay on a plan (snapshotting its terms onto the
 // Subscription row so later catalog edits never rewrite what that barangay is
@@ -1283,16 +1309,18 @@ async function applySubscriptionPlan(barangayId, planId, actorRole, { isRenewal 
     price: plan.price,
     care_credits: plan.care_credits,
     validity_months: plan.validity_months,
+    sessions_included: plan.sessions_included ?? null,
+    plan_snapshot: lguPlanSnapshot(plan),
     status: 'active',
     started_at: isRenewal && existing?.started_at ? existing.started_at : now.toISOString(),
     expires_at: expiresAt.toISOString(),
     renewed_at: now.toISOString(),
   };
 
-  const { data, error } = await supabase
-    .from('Subscription')
-    .upsert([row], { onConflict: 'barangay_id' })
-    .select();
+  const { data, error } = await withPlanColumns(
+    (r) => supabase.from('Subscription').upsert([r], { onConflict: 'barangay_id' }).select(),
+    row, ['sessions_included', 'plan_snapshot'],
+  );
   if (error) throw error;
 
   await supabase.from('Subscription_History').insert([{
@@ -2817,13 +2845,14 @@ async function setBarangayContact(barangayId, contactNumber) {
 app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const { password, barangay_id } = req.body;
-  const phone = cleanPhPhone(req.body.contact_number);
-  if (!email || !password || !barangay_id) {
-    return res.status(400).json({ error: 'contact_number, email, password, and barangay_id are required' });
+  const name = String(req.body.name || '').trim();
+  if (!name || !email || !password || !barangay_id) {
+    return res.status(400).json({ error: 'Contact name, email, password, and barangay are required' });
   }
-  if (phone.error) return res.status(400).json({ error: phone.error });
-  // The login's display name: given, or named after the barangay office.
-  let name = String(req.body.name || '').trim();
+  if (name.length < 2 || name.length > 100) return res.status(400).json({ error: 'Contact name must be 2–100 characters' });
+  // Optional: phone numbers now live in each barangay's Emergency Contacts.
+  const phone = req.body.contact_number ? cleanPhPhone(req.body.contact_number) : null;
+  if (phone?.error) return res.status(400).json({ error: phone.error });
   if (!LGU_EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid email address' });
   if (String(password).length < LGU_MIN_PASSWORD) {
     return res.status(400).json({ error: `Password must be at least ${LGU_MIN_PASSWORD} characters` });
@@ -2835,7 +2864,6 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
     .eq('barangay_id', barangay_id)
     .single();
   if (barangayError || !barangay) return res.status(404).json({ error: 'Barangay not found' });
-  if (!name) name = `Barangay ${barangay.name} LGU`;
 
   const { data: existingForBarangay } = await supabase
     .from('User')
@@ -2854,8 +2882,10 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
 
   // Save the barangay's contact number first, so a missing migration stops here
   // (before any account is created).
-  const contactSaved = await setBarangayContact(barangay_id, phone.value);
-  if (contactSaved.error) return res.status(contactSaved.status).json({ error: contactSaved.error });
+  if (phone) {
+    const contactSaved = await setBarangayContact(barangay_id, phone.value);
+    if (contactSaved.error) return res.status(contactSaved.status).json({ error: contactSaved.error });
+  }
 
   const hashedPassword = await bcrypt.hash(password, 10);
   const { data, error } = await supabase
@@ -2864,7 +2894,7 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
     .select('user_id, name, email, barangay_id, status');
 
   if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json({ ...data[0], contact_number: phone.value });
+  res.status(201).json({ ...data[0], contact_number: phone?.value || null });
 });
 
 // The LGU's own barangay contact number (shown on its profile).
@@ -4376,6 +4406,11 @@ async function activateRequest(requestId) {
   }
   const result = Array.isArray(data) ? data[0] : data;
   if (!result) return null;
+  // The new term keeps the plan exactly as requested (sessions, modules, benefits).
+  try {
+    const { data: reqRow } = await supabase.from('Subscription_Request').select('sessions_included, plan_snapshot').eq('request_id', requestId).maybeSingle();
+    if (reqRow) await supabase.from('Subscription').update({ sessions_included: reqRow.sessions_included, plan_snapshot: reqRow.plan_snapshot }).eq('barangay_id', result.barangay_id);
+  } catch { /* migration not run yet: price/credits/validity are already snapshotted */ }
   const name = await barangayNameOf(result.barangay_id);
   await notifyBarangay(result.barangay_id, 'Subscription activated',
     `Your ${result.plan_name} subscription is now active until ${fmtSubDate(result.period_end)}. `
@@ -4522,6 +4557,8 @@ function serializeSubscription(sub, openRequest, credits, now = new Date()) {
     price: sub?.price ?? null,
     care_credits: sub?.care_credits ?? null,
     validity_months: sub?.validity_months ?? null,
+    sessions_included: sub?.sessions_included ?? sub?.plan_snapshot?.sessions_included ?? null,
+    modules: sub?.plan_snapshot?.modules || null,
     status: sub?.status === 'past_due' ? 'expired' : (sub?.status || 'inactive'),
     display_status: display,
     started_at: sub?.started_at || null,
@@ -4724,18 +4761,24 @@ app.post('/lgu/me/subscription/requests', requireAuth, requireRole('lgu'), async
 
   const { data: sub } = await supabase.from('Subscription').select('*').eq('barangay_id', barangayId).maybeSingle();
   const running = sub?.status === 'active' && sub.expires_at && new Date(sub.expires_at) > new Date();
+  // Renewal setting: a non-renewable plan can't be requested again by a barangay already on it.
+  if (plan.is_renewable === false && sub?.plan_id === plan.plan_id) {
+    return res.status(409).json({ error: `The ${plan.name} can't be renewed. Please choose a different plan for your next term.` });
+  }
 
-  const { data, error } = await supabase.from('Subscription_Request').insert([{
+  const { data, error } = await withPlanColumns((r) => supabase.from('Subscription_Request').insert([r]).select().single(), {
     barangay_id: barangayId,
     plan_id: plan.plan_id,
     plan_name: plan.name,
     price: plan.price,
     care_credits: plan.care_credits,
     validity_months: plan.validity_months,
+    sessions_included: plan.sessions_included ?? null,
+    plan_snapshot: lguPlanSnapshot(plan),
     kind: sub?.plan_id || sub?.plan_name ? 'renewal' : 'new',
     requested_by: req.user.user_id,
     expected_activation_at: running ? sub.expires_at : null,
-  }]).select().single();
+  }, ['sessions_included', 'plan_snapshot']);
   if (error) {
     if (error.code === '23505') return res.status(409).json({ error: 'You already have an upcoming subscription request.' });
     return res.status(500).json({ error: subscriptionMigrationError(error) });
@@ -5364,7 +5407,11 @@ app.get('/residents/me/appointments', requireAuth, requireRole('resident'), asyn
   if (error) return res.status(500).json({ error: error.message });
   const { count } = await supabase.from('Care_Credit').select('credit_id', { count: 'exact', head: true })
     .eq('resident_id', req.user.user_id).eq('status', 'available');
-  res.json({ appointments: data, available_credits: count || 0, payment_window_hours: APPOINTMENT_PAYMENT_HOURS, payment_mode: paymentMode() });
+  // Storage path -> public URL, so the current profile photo shows on each card.
+  const appointments = (data || []).map((b) => (b.Psychologist?.profile_photo_url && !/^https?:/.test(b.Psychologist.profile_photo_url)
+    ? { ...b, Psychologist: { ...b.Psychologist, profile_photo_url: supabase.storage.from('psychologist-photos').getPublicUrl(b.Psychologist.profile_photo_url).data.publicUrl } }
+    : b));
+  res.json({ appointments, available_credits: count || 0, payment_window_hours: APPOINTMENT_PAYMENT_HOURS, payment_mode: paymentMode() });
 });
 
 async function ownPsychologistIdOr404(req, res) {
@@ -7197,57 +7244,103 @@ app.get('/admin/subscription-plans', requireAuth, requireRole('admin'), async (r
   res.json(withSessionRate(data, rate));
 });
 
+// Validates every editable field of a barangay plan. `partial` = PATCH
+// (only the fields sent); otherwise name, price and care_credits are required.
+function lguPlanFields(b, partial) {
+  const out = {};
+  const has = (k) => b[k] !== undefined;
+  const int = (v) => Number.isInteger(Number(v)) && String(v).trim() !== '';
+  const list = (v, max, len) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean))].slice(0, max).map((x) => x.slice(0, len));
+  if (!partial || has('name')) {
+    const name = String(b.name || '').trim();
+    if (name.length < 3 || name.length > 80) return { error: 'Plan name must be 3–80 characters.' };
+    out.name = name;
+  }
+  if (has('description')) {
+    const d = String(b.description || '').trim();
+    if (d.length > 300) return { error: 'Description must be 300 characters or fewer.' };
+    out.description = d || null;
+  }
+  if (!partial || has('price')) {
+    const price = Number(b.price);
+    if (!(price >= 1 && price <= 100000000)) return { error: 'Price must be at least ₱1.' };
+    out.price = Math.round(price * 100) / 100;
+  }
+  if (!partial || has('care_credits')) {
+    if (!int(b.care_credits) || Number(b.care_credits) < 1) return { error: 'Care Credits must be a whole number of at least 1.' };
+    out.care_credits = Number(b.care_credits);
+  }
+  if (!partial || has('validity_months')) {
+    const m = has('validity_months') ? b.validity_months : 12;
+    if (!int(m) || Number(m) < 1 || Number(m) > 60) return { error: 'Duration must be 1–60 months.' };
+    out.validity_months = Number(m);
+  }
+  if (has('sessions_included')) {
+    if (b.sessions_included === null || b.sessions_included === '') out.sessions_included = null;
+    else if (!int(b.sessions_included) || Number(b.sessions_included) < 0 || Number(b.sessions_included) > 1000000) return { error: 'Total counseling sessions must be a whole number (0 or more), or left blank for the automatic estimate.' };
+    else out.sessions_included = Number(b.sessions_included);
+  }
+  if (has('features')) out.features = list(b.features, 12, 100);
+  if (has('modules')) { const m = list(b.modules, 20, 80); out.modules = m.length ? m : null; }
+  if (has('suggested_for')) out.suggested_for = String(b.suggested_for || '').trim().slice(0, 120) || null;
+  if (has('badge_label')) out.badge_label = String(b.badge_label || '').trim().slice(0, 24) || null;
+  if (has('is_featured')) out.is_featured = Boolean(b.is_featured);
+  if (has('is_active')) out.is_active = Boolean(b.is_active);
+  if (has('is_renewable')) out.is_renewable = Boolean(b.is_renewable);
+  return { fields: out };
+}
+const planMgmtError = (error) => (PLAN_MGMT_COLUMNS.test(error.message) || /suggested_for/.test(error.message)
+  ? 'Run db/subscription_plan_management.sql in Supabase to save these plan details.' : error.message);
+
 // POST /admin/subscription-plans — add a new plan tier to the catalog.
 app.post('/admin/subscription-plans', requireAuth, requireRole('admin'), async (req, res) => {
-  const { name, description, price, care_credits, validity_months, is_featured, features, suggested_for } = req.body;
-  if (!name || !price || !care_credits) {
-    return res.status(400).json({ error: 'name, price, and care_credits are required' });
-  }
-  const { data, error } = await supabase
-    .from('Subscription_Plan')
-    .insert([{
-      name,
-      description: description || null,
-      price: Number(price),
-      care_credits: Number(care_credits),
-      validity_months: validity_months ? Number(validity_months) : 12,
-      is_featured: Boolean(is_featured),
-      ...(Array.isArray(features) ? { features: features.map((x) => String(x).trim()).filter(Boolean).slice(0, 12) } : {}),
-      ...(suggested_for !== undefined ? { suggested_for: String(suggested_for || '').trim().slice(0, 120) || null } : {}),
-    }])
-    .select();
-  if (error) return res.status(500).json({ error: /suggested_for/.test(error.message) ? 'Run db/plan_details.sql to save "Suggested for".' : error.message });
-  res.status(201).json(data[0]);
+  const { fields, error: invalid } = lguPlanFields(req.body || {}, false);
+  if (invalid) return res.status(400).json({ error: invalid });
+  const { data, error } = await supabase.from('Subscription_Plan').insert([{ is_featured: false, ...fields }]).select().single();
+  if (error) return res.status(500).json({ error: planMgmtError(error) });
+  writeAudit({ actor: req.user, action: `Created barangay plan ${data.name}`, resourceType: 'subscription_plan', resourceId: data.plan_id });
+  res.status(201).json(data);
 });
 
 // PATCH /admin/subscription-plans/:id — edit any field, including is_active. Turning
 // a plan inactive just hides it from the barangay-facing catalog -- every barangay
 // already on it keeps its own snapshot of the terms (Subscription.plan_name/price/
-// care_credits), so nobody currently subscribed is affected.
+// care_credits/validity_months/sessions_included/plan_snapshot), and open requests
+// keep theirs, so nobody currently subscribed or waiting is affected.
 app.patch('/admin/subscription-plans/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const { name, description, price, care_credits, validity_months, is_featured, is_active, features, suggested_for } = req.body;
-  const updates = {};
-  if (suggested_for !== undefined) updates.suggested_for = String(suggested_for || '').trim().slice(0, 120) || null;
-  if (name !== undefined) updates.name = name;
-  if (description !== undefined) updates.description = description;
-  if (price !== undefined) updates.price = Number(price);
-  if (care_credits !== undefined) updates.care_credits = Number(care_credits);
-  if (validity_months !== undefined) updates.validity_months = Number(validity_months);
-  if (is_featured !== undefined) updates.is_featured = Boolean(is_featured);
-  if (is_active !== undefined) updates.is_active = Boolean(is_active);
-  if (Array.isArray(features)) updates.features = features.map((x) => String(x).trim()).filter(Boolean).slice(0, 12);
-
-  const { data, error } = await supabase.from('Subscription_Plan').update(updates).eq('plan_id', req.params.id).select();
-  if (error) return res.status(500).json({ error: /suggested_for/.test(error.message) ? 'Run db/plan_details.sql to save "Suggested for".' : error.message });
+  const { fields, error: invalid } = lguPlanFields(req.body || {}, true);
+  if (invalid) return res.status(400).json({ error: invalid });
+  if (!Object.keys(fields).length) return res.status(400).json({ error: 'Nothing to update.' });
+  const { data, error } = await withPlanColumns(
+    (r) => supabase.from('Subscription_Plan').update(r).eq('plan_id', req.params.id).select(),
+    { ...fields, updated_at: new Date().toISOString() }, ['updated_at'],
+  );
+  if (error) return res.status(500).json({ error: planMgmtError(error) });
   if (!data || data.length === 0) return res.status(404).json({ error: 'Plan not found' });
+  writeAudit({ actor: req.user, action: `Edited barangay plan ${data[0].name}`, resourceType: 'subscription_plan', resourceId: data[0].plan_id, details: { fields: Object.keys(fields) } });
   res.json(data[0]);
 });
 
-// DELETE /admin/subscription-plans/:id — removes it from the catalog entirely.
-// Any barangay already on it keeps its snapshot; only plan_id on their row goes NULL.
+// DELETE /admin/subscription-plans/:id — removes it from the catalog entirely,
+// but only when no barangay is currently on it and no request is waiting for
+// it (otherwise: deactivate instead). Past terms, requests, payments and
+// issued Care Credits keep their own snapshots; only their plan_id link goes NULL.
 app.delete('/admin/subscription-plans/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const { error } = await supabase.from('Subscription_Plan').delete().eq('plan_id', req.params.id);
+  const id = Number(req.params.id);
+  const [{ count: activeSubs }, { count: openReqs }] = await Promise.all([
+    supabase.from('Subscription').select('subscription_id', { count: 'exact', head: true }).eq('plan_id', id).eq('status', 'active'),
+    supabase.from('Subscription_Request').select('request_id', { count: 'exact', head: true }).eq('plan_id', id).in('status', OPEN_REQUEST_STATUSES),
+  ]);
+  if ((activeSubs || 0) + (openReqs || 0) > 0) {
+    return res.status(409).json({
+      error: `This plan can't be deleted: ${activeSubs || 0} barangay(s) are currently on it and ${openReqs || 0} request(s) are waiting for it. Deactivate it instead — it will be hidden from barangays and existing subscriptions stay unchanged.`,
+      active_subscriptions: activeSubs || 0, open_requests: openReqs || 0,
+    });
+  }
+  const { data, error } = await supabase.from('Subscription_Plan').delete().eq('plan_id', id).select('name');
   if (error) return res.status(500).json({ error: error.message });
+  if (!data?.length) return res.status(404).json({ error: 'Plan not found' });
+  writeAudit({ actor: req.user, action: `Deleted barangay plan ${data[0].name}`, resourceType: 'subscription_plan', resourceId: id });
   res.json({ deleted: true });
 });
 

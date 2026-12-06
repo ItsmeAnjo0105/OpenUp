@@ -28,7 +28,15 @@ function usePhoto(user) {
       };
     }
     photoCache.promise.then((u) => { if (alive) setUrl(u); });
-    return () => { alive = false; };
+    // A new or removed photo on the Profile page shows here immediately.
+    const onUpdate = (e) => {
+      if (e.detail && 'photo' in e.detail) {
+        photoCache = { userId: user.user_id, url: e.detail.photo, promise: Promise.resolve(e.detail.photo) };
+        setUrl(e.detail.photo);
+      }
+    };
+    window.addEventListener('openup:profile-updated', onUpdate);
+    return () => { alive = false; window.removeEventListener('openup:profile-updated', onUpdate); };
   }, [user?.user_id, user?.role]);
   return url;
 }
@@ -47,6 +55,13 @@ function AccountMenu() {
   const navigate = useNavigate();
   const user = getStoredUser();
   const photo = usePhoto(user);
+  // Re-render after a name change on the Profile page (name comes from storage).
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const onUpdate = (e) => { if (e.detail?.name) bump((n) => n + 1); };
+    window.addEventListener('openup:profile-updated', onUpdate);
+    return () => window.removeEventListener('openup:profile-updated', onUpdate);
+  }, []);
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 

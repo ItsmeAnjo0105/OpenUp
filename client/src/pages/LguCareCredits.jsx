@@ -6,6 +6,7 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import CareCreditTabs from '../components/CareCreditTabs';
 import IssueCreditsModal from '../components/IssueCreditsModal';
 import ExportReportButton from '../components/ExportReportButton';
 import { buildCareCredits } from '../utils/lguReports';
@@ -87,6 +88,7 @@ function LguCareCredits() {
         </div>
         <LguTopBar />
       </div>
+      <CareCreditTabs />
 
       {error && (
         <div className="mt-5 bg-red-50 text-red-700 rounded-2xl p-4 flex items-center justify-between gap-3 text-sm">

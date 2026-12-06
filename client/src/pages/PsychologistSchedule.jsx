@@ -15,42 +15,6 @@ import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 import { toDateKey, STATUS_META } from '../utils/appointmentStatus';
 import { groupOverridesByDate } from '../utils/availabilityGrid';
-import { windowStartTimes, mergeWindows, formatHour12, BUFFER_MINUTES } from '../utils/time';
-
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-// The 15-minute break rule, and the start times residents can actually book
-// in each weekly window because of it (the server computes the same).
-function BufferSummary({ weeklyWindows }) {
-  const days = WEEKDAYS.map((name, dow) => ({
-    name,
-    windows: weeklyWindows.filter((w) => Number(w.day_of_week) === dow).sort((a, b) => String(a.start_time).localeCompare(String(b.start_time))),
-  })).filter((d) => d.windows.length);
-  return (
-    <div className="bg-brand-surface rounded-2xl shadow-sm p-4 sm:p-5 mb-4">
-      <p className="text-sm font-semibold">{BUFFER_MINUTES}-minute break between sessions</p>
-      <p className="text-xs text-brand-ink/60 mt-1 leading-relaxed">
-        Each session is 1 hour and is followed by a {BUFFER_MINUTES}-minute break that residents can't book. If a session ends at 10:00 AM,
-        the next one starts at 10:15 AM at the earliest. This is checked by the server for every booking, acceptance and reschedule.
-      </p>
-      {days.length > 0 && (
-        <div className="mt-3 space-y-2">
-          {days.map((d) => (
-            <div key={d.name} className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3">
-              <span className="text-xs font-medium text-brand-ink/70 sm:w-24 shrink-0 pt-1">{d.name}</span>
-              <div className="flex flex-wrap gap-1.5">
-                {mergeWindows(d.windows).flatMap((w) => windowStartTimes(w.start_time, w.end_time)).map((t, i) => (
-                  <span key={t + "-" + i} className="text-[11px] font-medium tabular-nums px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200">{formatHour12(t)}</span>
-                ))}
-              </div>
-            </div>
-          ))}
-          <p className="text-[11px] text-brand-ink/45">Bookable start times from your weekly hours. Dates you've customized may differ.</p>
-        </div>
-      )}
-    </div>
-  );
-}
 
 const VIEWS = [
   { value: 'month', label: 'Month' },
@@ -263,7 +227,6 @@ function PsychologistSchedule() {
             Changes here take effect immediately -- residents can only book slots inside these windows, and this
             calendar's "working hours" shading updates to match.
           </p>
-          <BufferSummary weeklyWindows={weeklyWindows} />
           <DateOverrideCalendar weeklyWindows={weeklyWindows} onRemoveWeeklyWindow={removeWeeklyWindow} />
         </>
       ) : (

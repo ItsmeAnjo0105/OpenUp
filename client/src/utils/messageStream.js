@@ -54,6 +54,8 @@ function connect() {
   socket.on('booking-updated', (payload) => broadcast({ type: 'booking', payload }));
   // A psychologist signed in / out (Book Counseling's Online badge).
   socket.on('psychologist-presence', (payload) => broadcast({ type: 'presence', payload }));
+  // A barangay's hotlines changed (approved / deactivated): dashboards refresh.
+  socket.on('emergency-contacts-updated', (payload) => broadcast({ type: 'contacts', payload }));
   // AI Companion help requests (new one for a psychologist; status for a resident).
   socket.on('assistance-request', (payload) => broadcast({ type: 'assist-new', payload }));
   socket.on('assistance-request-updated', (payload) => broadcast({ type: 'assist-updated', payload }));

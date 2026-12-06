@@ -9,7 +9,8 @@ import MoodGate from '../components/MoodGate';
 import HotlinesCard from '../components/HotlinesCard';
 import WeeklyMoodChart from '../components/WeeklyMoodChart';
 import { IconArrowRight, IconCalendarEvent } from '@tabler/icons-react';
-import { API_URL } from '../config';
+import { API_URL, authHeader } from '../config';
+import { useMessageEvents } from '../utils/messageStream';
 
 function Dashboard() {
   const t = useT();
@@ -42,11 +43,11 @@ function Dashboard() {
       .catch(() => {});
   };
 
+  // Platform hotlines + this resident's own barangay's verified contacts (the
+  // server decides the barangay from the signed-in account). Refreshes live
+  // when the barangay's contacts change.
   const loadEmergencyContacts = () => {
-    const url = user?.barangay_id
-      ? `${API_URL}/emergency-contacts?barangay_id=${user.barangay_id}`
-      : `${API_URL}/emergency-contacts`;
-    fetch(url)
+    fetch(`${API_URL}/me/emergency-contacts`, { headers: authHeader() })
       .then((res) => res.json())
       .then((data) => setEmergencyContacts(Array.isArray(data) ? data : []))
       .catch(() => {});
@@ -73,6 +74,11 @@ function Dashboard() {
     loadEmergencyContacts();
     loadBarangayName();
   }, [user, navigate]);
+
+  // Hotlines updated by the Barangay Admin / Super Admin: refresh without a reload.
+  useMessageEvents((e) => {
+    if (e.type === 'contacts' && (e.payload?.barangay_id == null || e.payload.barangay_id === user?.barangay_id)) loadEmergencyContacts();
+  });
 
   const [bookingActionError, setBookingActionError] = useState('');
   const [reschedulingId, setReschedulingId] = useState(null);

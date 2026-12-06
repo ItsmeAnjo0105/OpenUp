@@ -1,4 +1,4 @@
-import { IconPhoneCall } from '@tabler/icons-react';
+import { IconPhoneCall, IconCircleCheck } from '@tabler/icons-react';
 import { useT } from '../utils/i18n';
 
 // Every number here is either independently verified (checked via live web
@@ -11,6 +11,26 @@ import { useT } from '../utils/i18n';
 // real Visayas line is "Tawag Paglaum-Centro Bisaya", with different
 // numbers) -- so they're left out rather than guessed. A wrong number shown
 // to someone in crisis is dangerous.
+const SLOTS = [['health_center', 'Barangay Health Center'], ['emergency_team', 'Local Emergency Team'], ['barangay_hall', 'Barangay Hall']];
+
+function ContactCard({ c, label }) {
+  return (
+    <div className="bg-brand-bg rounded-xl p-3">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          {label && label !== c.name && <p className="text-[11px] text-brand-ink/45">{label}</p>}
+          <p className="text-sm font-semibold">{c.name}</p>
+        </div>
+        <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700 bg-emerald-50 rounded-full px-1.5 py-0.5 shrink-0" title="Verified by OpenUp"><IconCircleCheck size={11} /> Verified</span>
+      </div>
+      {String(c.phone || '').split('/').map((num) => (
+        <a key={num} href={`tel:${num.trim().replace(/[^\d+]/g, '')}`} className="text-sm font-medium text-brand-primary block">{num.trim()}</a>
+      ))}
+      {c.description && <p className="text-xs text-brand-ink/50 mt-0.5">{c.description}</p>}
+    </div>
+  );
+}
+
 function HotlinesCard({ barangayName, emergencyContacts = [] }) {
   const t = useT();
   const barangayContacts = emergencyContacts.filter((c) => c.barangay_id != null);
@@ -30,34 +50,23 @@ function HotlinesCard({ barangayName, emergencyContacts = [] }) {
         <p className="text-[11px] font-semibold uppercase tracking-wide text-brand-ink/40 mb-2">
           Your Barangay{barangayName ? ` (${barangayName})` : ''}
         </p>
-        {barangayContacts.length === 0 ? (
-          <div className="space-y-2">
-            {['Barangay Health Center', 'Local Emergency Team', 'Barangay Hall'].map((label) => (
-              <div key={label} className="bg-brand-bg rounded-xl p-3 flex items-center justify-between gap-2">
-                <p className="text-sm">{label}</p>
-                <p className="text-xs text-brand-ink/40 italic">{t('Not yet added')}</p>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {barangayContacts.map((c) => (
-              <div key={c.contact_id} className="bg-brand-bg rounded-xl p-3">
-                <p className="text-sm font-semibold">{c.name}</p>
-                {c.phone.split('/').map((num) => (
-                  <a
-                    key={num}
-                    href={`tel:${num.trim().replace(/[^\d+]/g, '')}`}
-                    className="text-sm font-medium text-brand-primary block"
-                  >
-                    {num.trim()}
-                  </a>
-                ))}
-                {c.description && <p className="text-xs text-brand-ink/50 mt-0.5">{c.description}</p>}
-              </div>
-            ))}
-          </div>
-        )}
+        {/* The three standard barangay lines, filled in by the Barangay Admin
+            (and verified by OpenUp), then any other local contacts they added. */}
+        <div className="space-y-2">
+          {SLOTS.map(([cat, label]) => {
+            const list = barangayContacts.filter((c) => c.category === cat);
+            if (!list.length) {
+              return (
+                <div key={cat} className="bg-brand-bg rounded-xl p-3 flex items-center justify-between gap-2">
+                  <p className="text-sm">{t(label)}</p>
+                  <p className="text-xs text-brand-ink/40 italic">{t('Not yet added')}</p>
+                </div>
+              );
+            }
+            return list.map((c) => <ContactCard key={c.contact_id} c={c} label={label} />);
+          })}
+          {barangayContacts.filter((c) => !SLOTS.some(([cat]) => cat === c.category)).map((c) => <ContactCard key={c.contact_id} c={c} label={c.category_label} />)}
+        </div>
       </div>
 
       <div>
@@ -96,17 +105,11 @@ function HotlinesCard({ barangayName, emergencyContacts = [] }) {
         </p>
         {platformContacts.length === 0 ? (
           <p className="text-xs text-brand-ink/50">
-            No additional contacts verified yet. Your barangay can have one added through OpenUp's admin.
+            No additional contacts verified yet.
           </p>
         ) : (
           <div className="space-y-2">
-            {platformContacts.map((c) => (
-              <div key={c.contact_id} className="bg-brand-bg rounded-xl p-3.5">
-                <p className="text-sm font-semibold">{c.name}</p>
-                <a href={`tel:${c.phone}`} className="text-sm font-medium text-brand-primary">{c.phone}</a>
-                {c.description && <p className="text-xs text-brand-ink/50 mt-0.5">{c.description}</p>}
-              </div>
-            ))}
+            {platformContacts.map((c) => <ContactCard key={c.contact_id} c={c} />)}
           </div>
         )}
       </div>

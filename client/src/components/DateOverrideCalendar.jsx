@@ -253,12 +253,12 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
               const overlap = modalInfo.status === 'custom' && modalInfo.windows.find((w) => s0 < timeToMinutes(w.end_time) && timeToMinutes(w.start_time) < e0);
               const problem = tooShort
                 ? (e0 <= s0 ? 'The end time must be after the start time.' : 'Leave at least 1 hour, sessions are 1 hour long.')
-                : overlap ? `This overlaps ${formatHour12(overlap.start_time)} – ${formatHour12(overlap.end_time)} already set for this date.` : '';
+                : '';
               return (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (problem) return;
+                    if (problem || overlap) return;
                     confirmAction({
                       title: 'Set Custom Hours for This Date',
                       message: modalInfo.status === 'default'
@@ -278,8 +278,8 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
                     <TimePicker label="To" value={form.end_time} onChange={(v) => setForm((f) => ({ ...f, end_time: v }))} />
                   </div>
                   {problem && <p className="text-xs text-red-600 mt-3">{problem}</p>}
-                  <button type="submit" disabled={Boolean(problem)} className="mt-4 w-full text-sm font-semibold px-4 py-2.5 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark disabled:opacity-40">
-                    Add {formatHour12(form.start_time)} – {formatHour12(form.end_time)}
+                  <button type="submit" disabled={Boolean(problem || overlap)} className="mt-4 w-full text-sm font-semibold px-4 py-2.5 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark disabled:opacity-40">
+                    {overlap ? 'Already in your hours for this date' : <>Add {formatHour12(form.start_time)} – {formatHour12(form.end_time)}</>}
                   </button>
                 </form>
               );

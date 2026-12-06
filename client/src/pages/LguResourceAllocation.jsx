@@ -5,6 +5,7 @@ import {
 } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
+import CareCreditTabs from '../components/CareCreditTabs';
 import { API_URL, authHeader } from '../config';
 import { avatarColorFor } from '../utils/avatar';
 import ExportReportButton from '../components/ExportReportButton';
@@ -90,6 +91,7 @@ function LguResourceAllocation() {
         </div>
         <LguTopBar />
       </div>
+      <CareCreditTabs />
 
       {error && (
         <div className="mt-5 bg-red-50 text-red-700 rounded-2xl p-4 flex items-center justify-between gap-3 text-sm">

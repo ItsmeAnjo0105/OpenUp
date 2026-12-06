@@ -2,7 +2,6 @@ import { useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { syncPreferencesFromServer } from './utils/preferences';
 import Settings from './pages/Settings';
-import ResidentSubscription from './pages/ResidentSubscription';
 import MaintenanceBanner from './components/MaintenanceBanner';
 import PrivacyConsentGate from './components/PrivacyConsentGate';
 import CallProvider from './calls/CallProvider';
@@ -86,6 +85,14 @@ function PreferencesSync() {
   return null;
 }
 
+// The resident's plans now live in Settings; keep the old address (and any
+// ?payment= return from PayMongo) working.
+function SubscriptionRedirect() {
+  const { search } = useLocation();
+  const q = new URLSearchParams(search); q.set('section', 'subscription');
+  return <Navigate to={`/settings?${q.toString()}`} replace />;
+}
+
 function App() {
   return (
     <>
@@ -147,6 +154,7 @@ function App() {
       <Route path="/lgu/residents" element={<LguResidents />} />
       <Route path="/lgu/report" element={<LguReport />} />
       <Route path="/lgu/care-credits" element={<LguCareCredits />} />
+      <Route path="/lgu/emergency-contacts" element={<Navigate to="/settings?section=contacts" replace />} />
       <Route path="/lgu/subscription" element={<LguSubscription />} />
       <Route path="/lgu/funding" element={<LguFunding />} />
       <Route path="/lgu/ai-effectiveness" element={<LguAiEffectiveness />} />
@@ -165,7 +173,7 @@ function App() {
       <Route path="/community" element={<Community />} />
       <Route path="/notifications" element={<Notifications />} />
       <Route path="/settings" element={<Settings />} />
-      <Route path="/resident/subscription" element={<ResidentSubscription />} />
+      <Route path="/resident/subscription" element={<SubscriptionRedirect />} />
       </Routes>
       </CallProvider>
       </PrivacyConsentGate>

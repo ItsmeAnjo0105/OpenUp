@@ -5,6 +5,9 @@ import SidebarNav from './SidebarNav';
 import { useT } from '../utils/i18n';
 
 const item = (label, path, icon, color) => ({ label, path, icon, color });
+// Resource Allocation is a tab of OpenUp Care Credits, so it keeps that item highlighted.
+const isLguActive = (i, loc) => loc.pathname === i.path || (i.path === '/lgu/care-credits' && loc.pathname === '/lgu/resource-allocation');
+
 const groups = [
   { key: 'main', label: 'Main', items: [
     item('LGU Dashboard', '/lgu/dashboard', '🏠', 'bg-emerald-400/20'),
@@ -14,7 +17,6 @@ const groups = [
     item('Accomplishment Report', '/lgu/report', '📄', 'bg-teal-400/20'),
   ] },
   { key: 'programs', label: 'Programs & Resources', items: [
-    item('Resource Allocation', '/lgu/resource-allocation', '🎯', 'bg-pink-400/20'),
     item('Community Wellness Index', '/lgu/wellness-index', '📊', 'bg-lime-400/20'),
     item('Psychologist Directory', '/lgu/psychologists', '🩺', 'bg-violet-400/20'),
   ] },
@@ -89,6 +91,7 @@ function LguSidebar({ sidebarOpen, setSidebarOpen }) {
 
       <SidebarNav
         groups={groups} collapsed={collapsed} storageKey="openup_lgu_nav_open" label="LGU navigation"
+        isActive={isLguActive}
       />
 
     </aside>

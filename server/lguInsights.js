@@ -40,7 +40,7 @@ function createLguInsights({ supabase, app, requireAuth, requireRole, getOwnBara
       if (!barangayId) return res.status(404).json({ error: 'Account not found' });
       const [residents, creditsRes, budgetRes, brgyRes] = await Promise.all([
         residentsOf(barangayId),
-        supabase.from('Care_Credit').select('credit_id, resident_id, amount, status, created_at, User(name)').eq('barangay_id', barangayId),
+        supabase.from('Care_Credit').select('credit_id, resident_id, amount, status, created_at, User!Care_Credit_resident_id_fkey(name)').eq('barangay_id', barangayId),
         supabase.from('Budget').select('total_funded, total_spent').eq('barangay_id', barangayId).maybeSingle(),
         supabase.from('Barangay').select('name').eq('barangay_id', barangayId).maybeSingle(),
       ]);

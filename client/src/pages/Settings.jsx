@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  IconUser, IconLanguage, IconPalette, IconBell, IconLock, IconShieldCheck, IconLifebuoy, IconBug,
+  IconPhoneCall, IconDiamond, IconUser, IconLanguage, IconPalette, IconBell, IconLock, IconShieldCheck, IconLifebuoy, IconBug,
   IconInfoCircle, IconFileText, IconChevronRight, IconSun, IconMoon, IconDeviceDesktop, IconCheck,
   IconEye, IconEyeOff, IconLoader2, IconExternalLink, IconPhone, IconLogout, IconBrandGoogle, IconMail,
   IconChevronDown, IconSettings,
@@ -11,6 +11,9 @@ import PsychologistLayout from '../components/PsychologistLayout';
 import LguLayout from '../components/LguLayout';
 import AdminLayout from '../components/AdminLayout';
 import Profile from './Profile';
+import LguEmergencyContacts from './LguEmergencyContacts';
+import ResidentSubscription from './ResidentSubscription';
+import AdminEmergencyContacts from '../components/AdminEmergencyContacts';
 import PsychologistProfile from './PsychologistProfile';
 import { API_URL } from '../config';
 import { useT, tr } from '../utils/i18n';
@@ -38,6 +41,12 @@ const GROUPS = [
     { key: 'security', label: 'Account & Security', icon: IconLock },
     { key: 'privacy', label: 'Privacy & Safety', icon: IconShieldCheck },
   ] },
+  { label: 'Membership', roles: ['resident'], items: [
+    { key: 'subscription', label: 'Subscription Plans', icon: IconDiamond },
+  ] },
+  { label: 'Community Safety', roles: ['lgu', 'admin'], items: [
+    { key: 'contacts', label: 'Emergency Contacts', icon: IconPhoneCall },
+  ] },
   { label: 'Support', items: [
     { key: 'help', label: 'Help & Support', icon: IconLifebuoy },
     { key: 'report', label: 'Report a Problem', icon: IconBug },
@@ -47,7 +56,8 @@ const GROUPS = [
     { key: 'legal', label: 'Legal & Policies', icon: IconFileText },
   ] },
 ];
-const ALL = GROUPS.flatMap((g) => g.items);
+// Sections a role can open (Emergency Contacts: Barangay Admin and Super Admin only).
+const groupsFor = (role) => GROUPS.filter((g) => !g.roles || g.roles.includes(role));
 
 async function api(path, opts = {}) {
   const res = await fetch(`${API_URL}${path}`, { ...opts, headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
@@ -574,13 +584,14 @@ function Settings() {
   const user = JSON.parse(localStorage.getItem('openup_user') || 'null');
   const role = user?.role;
   const [params, setParams] = useSearchParams();
-  const section = ALL.some((s) => s.key === params.get('section')) ? params.get('section') : 'profile';
+  const groups = groupsFor(role);
+  const section = groups.some((g) => g.items.some((s) => s.key === params.get('section'))) ? params.get('section') : 'profile';
   const [account, setAccount] = useState(null);
   useEffect(() => { if (user) api('/users/me/account').then(setAccount).catch(() => {}); }, [user?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const Shell = SHELL[role];
   const go = (key) => setParams({ section: key }, { replace: false });
-  const content = useMemo(() => ({
+  const content = {
     // Residents and psychologists edit their full profile right here (the
     // sidebar's "Profile" opens this page); LGU and admin see a summary.
     profile: role === 'resident' ? <Profile /> : role === 'psychologist' ? <PsychologistProfile /> : <ProfileSection account={account} role={role} />,
@@ -593,7 +604,9 @@ function Settings() {
     report: <ReportSection />,
     about: <AboutSection />,
     legal: <LegalSection role={role} />,
-  }), [account, role]);
+    subscription: role === 'resident' ? <ResidentSubscription embedded /> : null,
+    contacts: role === 'lgu' ? <LguEmergencyContacts /> : role === 'admin' ? <AdminEmergencyContacts /> : null,
+  };
 
   if (!user || !Shell) return null;
 
@@ -608,7 +621,7 @@ function Settings() {
       <label className="md:hidden block mb-4">
         <span className="sr-only">{t('Settings section')}</span>
         <select value={section} onChange={(e) => go(e.target.value)} className={input}>
-          {GROUPS.map((g) => (
+          {groups.map((g) => (
             <optgroup key={g.label} label={t(g.label)}>
               {g.items.map((i) => <option key={i.key} value={i.key}>{t(i.label)}</option>)}
             </optgroup>
@@ -618,7 +631,7 @@ function Settings() {
 
       <div className="grid gap-5 md:grid-cols-[230px_minmax(0,1fr)] items-start">
         <nav aria-label={t('Settings sections')} className="hidden md:block bg-brand-surface rounded-2xl shadow-sm p-3 md:sticky md:top-4">
-          {GROUPS.map((g) => (
+          {groups.map((g) => (
             <div key={g.label} className="mb-2 last:mb-0">
               <p className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-brand-ink/40">{t(g.label)}</p>
               {g.items.map((i) => {

@@ -3462,7 +3462,7 @@ app.get('/lgu/me/care-credits', requireAuth, requireRole('lgu'), async (req, res
 
   const { data: credits, error: creditsError } = await supabase
     .from('Care_Credit')
-    .select('credit_id, resident_id, amount, status, created_at, User(name)')
+    .select('credit_id, resident_id, amount, status, created_at, User!Care_Credit_resident_id_fkey(name)')
     .eq('barangay_id', me.barangay_id)
     .order('created_at', { ascending: false });
   if (creditsError) return res.status(500).json({ error: creditsError.message });
@@ -4606,7 +4606,7 @@ app.get('/lgu/me/funding', requireAuth, requireRole('lgu'), async (req, res) => 
     supabase.from('Subscription_Request').select('*').eq('barangay_id', barangayId).order('requested_at', { ascending: false }).limit(5),
     supabase.from('Subscription_Credit_Issuance').select('issuance_id, plan_name, amount, issued_at').eq('barangay_id', barangayId),
     supabase.from('Budget_Funding').select('funding_id, amount, source, funded_at').eq('barangay_id', barangayId),
-    supabase.from('Care_Credit').select('credit_id, amount, status, created_at, User(name)').eq('barangay_id', barangayId).order('created_at', { ascending: false }),
+    supabase.from('Care_Credit').select('credit_id, amount, status, created_at, User!Care_Credit_resident_id_fkey(name)').eq('barangay_id', barangayId).order('created_at', { ascending: false }),
     supabase.from('Barangay').select('name').eq('barangay_id', barangayId).maybeSingle(),
   ]);
   if (budgetRes.error) return res.status(500).json({ error: budgetRes.error.message });
@@ -9068,53 +9068,11 @@ app.delete('/admin/escalation-rules/:id', requireAuth, requireRole('admin'), asy
   res.json({ deleted: true });
 });
 
-// AI Crisis Management / "Manage Emergency Contacts" -- real, admin-verified
-// numbers shown to a resident in crisis instead of a placeholder. GET is
-// public (the Crisis Companion needs it unauthenticated); writes are admin-only.
-app.get('/emergency-contacts', async (req, res) => {
-  let query = supabase.from('Emergency_Contact').select('*').order('created_at', { ascending: true });
-  const { barangay_id } = req.query;
-  if (barangay_id !== undefined) {
-    // Platform-wide (barangay_id IS NULL) contacts always show, plus this barangay's own.
-    query = query.or(`barangay_id.is.null,barangay_id.eq.${Number(barangay_id)}`);
-  }
-  const { data, error } = await query;
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
-});
-
-app.post('/admin/emergency-contacts', requireAuth, requireRole('admin'), async (req, res) => {
-  const { name, phone, description, barangay_id } = req.body;
-  if (!name || !phone) return res.status(400).json({ error: 'name and phone are required' });
-
-  const { data, error } = await supabase
-    .from('Emergency_Contact')
-    .insert([{ name, phone, description: description || null, barangay_id: barangay_id || null }])
-    .select();
-
-  if (error) return res.status(500).json({ error: error.message });
-  res.status(201).json(data[0]);
-});
-
-app.patch('/admin/emergency-contacts/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const { name, phone, description, barangay_id } = req.body;
-  const updates = {};
-  if (name !== undefined) updates.name = name;
-  if (phone !== undefined) updates.phone = phone;
-  if (description !== undefined) updates.description = description;
-  if (barangay_id !== undefined) updates.barangay_id = barangay_id || null;
-  if (Object.keys(updates).length === 0) return res.status(400).json({ error: 'Nothing to update' });
-
-  const { data, error } = await supabase.from('Emergency_Contact').update(updates).eq('contact_id', req.params.id).select();
-  if (error) return res.status(500).json({ error: error.message });
-  if (!data || data.length === 0) return res.status(404).json({ error: 'Contact not found' });
-  res.json(data[0]);
-});
-
-app.delete('/admin/emergency-contacts/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const { error } = await supabase.from('Emergency_Contact').delete().eq('contact_id', req.params.id);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ deleted: true });
+// Emergency contacts: platform-wide hotlines plus each barangay's own, managed
+// by the Barangay Admin and verified by the Super Admin -- see emergencyContacts.js.
+const emergencyContacts = require('./emergencyContacts').createEmergencyContacts({
+  supabase, app, io, requireAuth, requireRole, writeAudit,
+  sendNotifications: (rows) => sendNotifications(rows),
 });
 
 const JOURNAL_EMOTIONS = [
@@ -9789,6 +9747,16 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   const isResident = req.user.role === 'resident';
   if (isResident) {
     systemMessages.push({ role: 'system', content: assistantInstructions(String(req.user.name || '').split(' ')[0]) });
+  }
+  // On crisis turns, the resident's own verified barangay hotlines (managed by
+  // their Barangay Admin) so the companion can point to the nearest help.
+  if (isCrisis && isResident) {
+    try {
+      const local = (await emergencyContacts.visibleFor(await emergencyContacts.myBarangay(userId))).filter((c) => c.barangay_id != null).slice(0, 5);
+      if (local.length) {
+        systemMessages.push({ role: 'system', content: `Verified emergency contacts in this resident's own barangay (mention the most relevant one along with 911 / NCMH 1553): ${local.map((c) => `${c.name} (${c.category_label}): ${c.phone}`).join('; ')}.` });
+      }
+    } catch { /* hotlines in the reply are a bonus; never block it */ }
   }
   if (preference && COMPANION_PREFERENCE_INSTRUCTIONS[preference]) {
     systemMessages.push({ role: 'system', content: COMPANION_PREFERENCE_INSTRUCTIONS[preference] });

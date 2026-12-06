@@ -18,7 +18,7 @@ function SupportOptions({ incidentId = null, compact = false }) {
   const [state, setState] = useState({}); // contact_id -> { busy, status, error }
 
   useEffect(() => {
-    fetch(`${API_URL}/emergency-contacts`)
+    fetch(`${API_URL}/me/emergency-contacts`, { headers: authHeader() })
       .then((r) => (r.ok ? r.json() : []))
       .then((list) => {
         if (!Array.isArray(list) || !list.length) return;

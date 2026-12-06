@@ -42,6 +42,8 @@ const ceb = {
   'Accomplishment Report': 'Report sa Nahimo',
   'Programs & Resources': 'Mga Programa ug Resources',
   'Resource Allocation': 'Paggahin sa Resources',
+  'Emergency Contacts': 'Mga Emergency Contact',
+  'Care Credits': 'Care Credits',
   'Community Wellness Index': 'Community Wellness Index',
   'Psychologist Directory': 'Direktoryo sa Psychologist',
   'Finance & Subscription': 'Panalapi ug Subscription',

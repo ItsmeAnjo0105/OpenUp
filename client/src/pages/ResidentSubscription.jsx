@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -171,7 +171,10 @@ function DemoCheckout({ checkout, plan, views, onClose, onDone }) {
   );
 }
 
-function ResidentSubscription() {
+// Shown inside Settings (embedded) -- the old /resident/subscription address
+// opens that Settings section too, including PayMongo returns (?payment=).
+function ResidentSubscription({ embedded = false }) {
+  const Shell = embedded ? Fragment : Layout;
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
@@ -193,7 +196,7 @@ function ResidentSubscription() {
     const pid = params.get('payment');
     if (!pid) return;
     const cancelled = params.get('cancelled');
-    setParams({}, { replace: true });
+    setParams((p) => { const n = new URLSearchParams(p); n.delete('payment'); n.delete('cancelled'); return n; }, { replace: true });
     if (cancelled) { showToast('Payment was not completed. You were not charged or upgraded.', 'error'); return; }
     api(`/resident/subscription/payments/${pid}/sync`).then((r) => {
       showToast(r.status === 'paid' ? 'Payment confirmed. Your membership is active.' : 'We have not received the payment yet.', r.status === 'paid' ? 'success' : 'error');
@@ -248,8 +251,8 @@ function ResidentSubscription() {
   const status = data?.status || 'basic';
 
   return (
-    <Layout>
-      <div className="max-w-6xl mx-auto space-y-6">
+    <Shell>
+      <div className={embedded ? "space-y-6" : "max-w-6xl mx-auto space-y-6"}>
         <div className="text-center max-w-2xl mx-auto">
           <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-primary/10 text-brand-primary"><IconDiamond size={24} /></span>
           <h1 className="font-display text-3xl font-semibold mt-3">Choose Your OpenUp Plan</h1>
@@ -439,7 +442,7 @@ function ResidentSubscription() {
       {upgrade && <ConfirmUpgrade plan={upgrade} current={plan} sub={sub} views={PV} onClose={() => setUpgrade(null)} onConfirmed={startCheckout} />}
       {checkout && <DemoCheckout checkout={checkout} plan={checkout.plan} views={PV} onClose={() => { setCheckout(null); refresh(); }} onDone={paid} />}
       <ConfirmDialog dialog={dialog} onClose={() => setDialog(null)} />
-    </Layout>
+    </Shell>
   );
 }
 

@@ -25,9 +25,6 @@ const groups = [
     item('Testimonials', '/community', '🌱', 'bg-lime-400/20'),
     item('Resources', '/resources', '📚', 'bg-cyan-400/20'),
   ] },
-  { key: 'account', label: 'Account', items: [
-    item('Subscription Plans', '/resident/subscription', '💎', 'bg-sky-400/20'),
-  ] },
 ];
 // Resource categories and articles keep "Resources" highlighted.
 // My Appointments is a tab of Book Counseling, so it keeps that item highlighted.

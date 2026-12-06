@@ -42,6 +42,8 @@ const fil = {
   'Accomplishment Report': 'Ulat ng Nagawa',
   'Programs & Resources': 'Mga Programa at Resources',
   'Resource Allocation': 'Paglalaan ng Resources',
+  'Emergency Contacts': 'Mga Emergency Contact',
+  'Care Credits': 'Care Credits',
   'Community Wellness Index': 'Community Wellness Index',
   'Psychologist Directory': 'Direktoryo ng Psychologist',
   'Finance & Subscription': 'Pananalapi at Subscription',

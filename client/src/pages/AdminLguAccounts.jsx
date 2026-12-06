@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   IconBuildingBank, IconCircleCheck, IconClockExclamation, IconHourglass,
-  IconPlus, IconX, IconEye, IconUserOff,
+  IconPlus, IconX, IconEye, IconUserOff, IconMapPin, IconPhone, IconCreditCard, IconUsers,
 } from '@tabler/icons-react';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
@@ -110,7 +110,13 @@ function AdminLguAccounts() {
       contact_number: l.contact_number || null,
       email: l.email,
       account_status: l.status, // 'active' | 'suspended' -- the login itself
-      plan: sub?.plan || null,
+      plan: sub?.plan_name || sub?.plan || null,
+      plan_price: sub?.price ?? null,
+      plan_credits: sub?.care_credits ?? null,
+      started_at: sub?.started_at || null,
+      expires_at: sub?.expires_at || null,
+      days_remaining: sub?.days_remaining ?? null,
+      upcoming_plan: sub?.upcoming_plan || null,
       subscription_status: sub?.status === 'past_due' ? 'expired' : (sub?.status || 'inactive'),
       renewal_due: Boolean(sub?.renewal_due),
       pending_approval: sub?.upcoming_status === 'pending',
@@ -529,26 +535,11 @@ function AdminLguAccounts() {
       )}
 
       {viewTarget && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-6" onClick={() => setViewTarget(null)}>
-          <div className="bg-brand-surface rounded-2xl shadow-sm p-6 max-w-sm w-full" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-4">
-              <p className="font-display text-lg font-semibold">Barangay {viewTarget.barangay_name}</p>
-              <button onClick={() => setViewTarget(null)} className="text-brand-ink/40 hover:text-brand-ink/70"><IconX size={18} /></button>
-            </div>
-            <div className="space-y-3 text-sm">
-              <Row label="Contact number" value={viewTarget.contact_number || 'Not set yet'} />
-              <Row label="Login" value={`${viewTarget.contact_name} · ${viewTarget.email}`} />
-              <Row label="Login" value={viewTarget.account_status === 'suspended' ? 'Deactivated' : 'Active'} />
-              <Row label="Plan" value={viewTarget.plan || '—'} capitalize />
-              <Row label="Subscription status" value={(STATUS_META[viewTarget.subscription_status] || STATUS_META.inactive).label} />
-              <Row label="Residents" value={viewTarget.resident_count} />
-              <Row label="Last renewed" value={viewTarget.renewed_at ? new Date(viewTarget.renewed_at).toLocaleDateString('en-PH', { dateStyle: 'medium' }) : '—'} />
-              <Row label="Budget funded" value={`₱${Number(viewTarget.budget_funded).toLocaleString()}`} />
-              <Row label="Budget spent" value={`₱${Number(viewTarget.budget_spent).toLocaleString()}`} />
-              <Row label="Budget remaining" value={`₱${Number(viewTarget.budget_remaining).toLocaleString()}`} />
-            </div>
-          </div>
-        </div>
+        <BarangayDetails
+          row={viewTarget}
+          onClose={() => setViewTarget(null)}
+          onManage={() => { const r = viewTarget; setViewTarget(null); openManage(r); }}
+        />
       )}
 
       {manageTarget && (
@@ -630,11 +621,116 @@ function StatCard({ icon, iconBg, value, label }) {
   );
 }
 
-function Row({ label, value, capitalize }) {
+const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString('en-PH', { dateStyle: 'medium' }) : '—');
+const pesoAmt = (n) => `₱${Number(n || 0).toLocaleString('en-PH', { maximumFractionDigits: 2 })}`;
+const telHref = (n) => `tel:${String(n).replace(/[^0-9+]/g, '')}`;
+// Shown as typed digits: 09171234567 -> 0917 123 4567, 0321234567 -> (032) 123 4567.
+const prettyPhone = (n) => {
+  const d = String(n || '').replace(/\D/g, '');
+  if (/^09\d{9}$/.test(d)) return `${d.slice(0, 4)} ${d.slice(4, 7)} ${d.slice(7)}`;
+  if (/^0\d{9}$/.test(d)) return `(${d.slice(0, 3)}) ${d.slice(3, 6)} ${d.slice(6)}`;
+  return n;
+};
+
+function Section({ title, icon: Icon, children }) {
   return (
-    <div className="flex items-center justify-between">
-      <span className="text-brand-ink/50">{label}</span>
-      <span className={`font-medium ${capitalize ? 'capitalize' : ''}`}>{value}</span>
+    <section className="rounded-2xl border border-brand-ink/10 p-4">
+      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-brand-ink/50 flex items-center gap-1.5 mb-2.5"><Icon size={14} /> {title}</h3>
+      <dl className="space-y-2 text-sm">{children}</dl>
+    </section>
+  );
+}
+function Item({ label, children }) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <dt className="text-brand-ink/55 shrink-0">{label}</dt>
+      <dd className="font-medium text-right min-w-0 break-words">{children}</dd>
+    </div>
+  );
+}
+
+// Everything about one barangay's account at a glance: who to contact, the
+// login, the subscription and the Care Credit budget.
+function BarangayDetails({ row: r, onClose, onManage }) {
+  const sub = STATUS_META[r.subscription_status] || STATUS_META.inactive;
+  const loginActive = r.account_status !== 'suspended';
+  const funded = Number(r.budget_funded) || 0;
+  const spent = Number(r.budget_spent) || 0;
+  const usedPct = funded > 0 ? Math.min(100, Math.round((spent / funded) * 100)) : 0;
+  const initials = (r.barangay_name || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-3 sm:p-6" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="brgy-details-title" className="bg-brand-surface rounded-3xl shadow-xl w-full max-w-lg max-h-[94vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        {/* Header */}
+        <div className="flex items-start gap-3 p-5 sm:p-6 pb-4 border-b border-brand-ink/10">
+          <span className="w-12 h-12 rounded-2xl bg-brand-primary/10 text-brand-primary flex items-center justify-center font-semibold shrink-0">{initials}</span>
+          <div className="min-w-0 flex-1">
+            <h2 id="brgy-details-title" className="font-display text-xl font-semibold leading-tight">Barangay {r.barangay_name}</h2>
+            {r.city && <p className="text-sm text-brand-ink/55 flex items-center gap-1 mt-0.5"><IconMapPin size={14} /> {r.city}</p>}
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${sub.bg} ${sub.text}`}>{sub.label}</span>
+              {r.renewal_due && <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Renewal due</span>}
+              {r.pending_approval && <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">Request pending</span>}
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${loginActive ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>Login {loginActive ? 'active' : 'deactivated'}</span>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="text-brand-ink/40 hover:text-brand-ink/70 p-1"><IconX size={19} /></button>
+        </div>
+
+        <div className="p-5 sm:p-6 space-y-3">
+          <Section title="Contact" icon={IconPhone}>
+            <Item label="Contact number">
+              {r.contact_number
+                ? <a href={telHref(r.contact_number)} className="text-brand-primary hover:underline">{prettyPhone(r.contact_number)}</a>
+                : <span className="text-amber-700">Not set yet</span>}
+            </Item>
+            <Item label="Email"><a href={`mailto:${r.email}`} className="text-brand-primary hover:underline">{r.email}</a></Item>
+            <Item label="Account name">{r.contact_name}</Item>
+          </Section>
+
+          <Section title="Subscription" icon={IconCreditCard}>
+            <Item label="Plan">{r.plan || <span className="text-brand-ink/45">No plan</span>}</Item>
+            {r.plan_price != null && <Item label="Price">{pesoAmt(r.plan_price)}{r.plan_credits ? <span className="block text-[11px] font-normal text-brand-ink/50">includes {Number(r.plan_credits).toLocaleString()} Care Credits</span> : null}</Item>}
+            <Item label="Started">{fmtDay(r.started_at)}</Item>
+            <Item label="Last renewed">{fmtDay(r.renewed_at)}</Item>
+            <Item label="Expires">
+              {fmtDay(r.expires_at)}
+              {r.days_remaining != null && r.subscription_status === 'active' && <span className={`block text-[11px] font-normal ${r.days_remaining <= 30 ? 'text-amber-700' : 'text-brand-ink/50'}`}>{r.days_remaining} day{r.days_remaining === 1 ? '' : 's'} left</span>}
+            </Item>
+            {r.upcoming_plan && <Item label="Next plan">{r.upcoming_plan}</Item>}
+          </Section>
+
+          <Section title="Residents & Care Credit budget" icon={IconUsers}>
+            <Item label="Registered residents">{Number(r.resident_count).toLocaleString()}</Item>
+            <div className="pt-1">
+              <div className="flex justify-between text-xs text-brand-ink/55 mb-1"><span>{pesoAmt(spent)} spent of {pesoAmt(funded)}</span><span>{usedPct}% used</span></div>
+              <div className="h-2 rounded-full bg-brand-ink/5 overflow-hidden" role="progressbar" aria-valuenow={usedPct} aria-valuemin={0} aria-valuemax={100} aria-label="Budget used">
+                <div className={`h-full rounded-full ${usedPct >= 90 ? 'bg-red-500' : usedPct >= 70 ? 'bg-amber-500' : 'bg-brand-primary'}`} style={{ width: `${usedPct}%` }} />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              {[['Funded', funded], ['Spent', spent], ['Remaining', r.budget_remaining]].map(([k, v]) => (
+                <div key={k} className="rounded-xl bg-brand-bg px-3 py-2">
+                  <p className="text-[11px] text-brand-ink/50">{k}</p>
+                  <p className={`font-semibold tabular-nums ${k === 'Remaining' && Number(v) <= 0 ? 'text-red-600' : ''}`}>{pesoAmt(v)}</p>
+                </div>
+              ))}
+            </div>
+          </Section>
+        </div>
+
+        <div className="flex flex-col-reverse sm:flex-row gap-2 sm:justify-end px-5 sm:px-6 pb-5 sm:pb-6">
+          <button type="button" onClick={onClose} className="text-sm font-medium px-5 py-2.5 rounded-full border border-brand-ink/20 hover:bg-brand-ink/5">Close</button>
+          <button type="button" onClick={onManage} className="text-sm font-semibold px-5 py-2.5 rounded-full bg-brand-primary text-white hover:bg-brand-primary-dark">Manage account</button>
+        </div>
+      </div>
     </div>
   );
 }

@@ -88,7 +88,9 @@ function HeroPhone({ width = 500 }) {
         className="absolute overflow-hidden bg-[#F3F6F4]"
         style={{ left: '17.3%', top: '15.3%', width: '29.4%', height: '52.6%', borderRadius: '13% / 6.5%' }}
       >
-        <div className="origin-top-left flex flex-col h-[200%] w-[200%] px-5 pt-8 pb-4" style={{ transform: `scale(${width / 1000})` }}>
+        {/* Fixed design size (the screen at a 500px phone, x2), then scaled to the
+            real phone width -- percentages here would squeeze it on small phones. */}
+        <div className="origin-top-left flex flex-col w-[294px] h-[592px] px-5 pt-8 pb-4" style={{ transform: `scale(${width / 1000})` }}>
           <div className="flex items-center justify-between text-[15px] font-semibold text-slate-800">
             <span>9:41</span>
             <span className="flex items-end gap-[3px]">{[6, 9, 12, 15].map((h) => <span key={h} className="w-[4px] rounded-sm bg-slate-800" style={{ height: h }} />)}</span>

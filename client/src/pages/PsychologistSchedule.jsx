@@ -227,7 +227,7 @@ function PsychologistSchedule() {
             Changes here take effect immediately -- residents can only book slots inside these windows, and this
             calendar's "working hours" shading updates to match.
           </p>
-          <DateOverrideCalendar weeklyWindows={weeklyWindows} onRemoveWeeklyWindow={removeWeeklyWindow} />
+          <DateOverrideCalendar weeklyWindows={weeklyWindows} onRemoveWeeklyWindow={removeWeeklyWindow} onWeeklyChanged={setWeeklyWindows} />
         </>
       ) : (
         <>

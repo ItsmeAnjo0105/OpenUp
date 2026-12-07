@@ -1413,6 +1413,45 @@ app.delete('/psychologists/me/availability/:id', requireAuth, requireRole('psych
   res.json({ deleted: true });
 });
 
+// PUT /psychologists/me/availability/weekly — body: { days: [1..5], windows: [{ start_time, end_time }] }.
+// "Use these hours for weekdays": the chosen weekdays' default hours become
+// exactly these windows. Date-specific hours (overrides) are untouched, so any
+// single day can still be changed or closed on its own. Existing bookings stay.
+app.put('/psychologists/me/availability/weekly', requireAuth, requireRole('psychologist'), async (req, res) => {
+  const days = [...new Set((Array.isArray(req.body?.days) ? req.body.days : []).map(Number))];
+  if (!days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) return res.status(400).json({ error: 'Choose at least one day of the week.' });
+  const raw = Array.isArray(req.body?.windows) ? req.body.windows : [];
+  if (!raw.length || raw.length > 12) return res.status(400).json({ error: 'Add between 1 and 12 time windows.' });
+  const wins = [];
+  for (const w of raw) {
+    const win = checkWindow(w?.start_time, w?.end_time);
+    if (win.error) return res.status(400).json({ error: `${w?.start_time || '?'}–${w?.end_time || '?'}: ${win.error}` });
+    const clash = findOverlap(win, wins.map((x) => ({ start_time: x.start, end_time: x.end })));
+    if (clash) return res.status(400).json({ error: `Two of these windows overlap (${clash}).` });
+    wins.push(win);
+  }
+  const psychologistId = await getOwnPsychologistId(req.user.user_id);
+  if (!psychologistId) return res.status(404).json({ error: 'No psychologist profile found for this account' });
+
+  const { data: previous, error: prevError } = await supabase.from('Psychologist_Availability').select('*')
+    .eq('psychologist_id', psychologistId).in('day_of_week', days);
+  if (prevError) return res.status(500).json({ error: prevError.message });
+  const { error: delError } = await supabase.from('Psychologist_Availability').delete()
+    .eq('psychologist_id', psychologistId).in('day_of_week', days);
+  if (delError) return res.status(500).json({ error: delError.message });
+  const rows = days.flatMap((d) => wins.map((w) => ({ psychologist_id: psychologistId, day_of_week: d, start_time: w.start, end_time: w.end })));
+  const { error: insError } = await supabase.from('Psychologist_Availability').insert(rows);
+  if (insError) {
+    // Put the old hours back so the weekly schedule is never left empty.
+    if (previous?.length) await supabase.from('Psychologist_Availability').insert(previous.map(({ availability_id: _id, ...r }) => r));
+    return res.status(500).json({ error: insError.message });
+  }
+  const { data, error } = await supabase.from('Psychologist_Availability').select('*')
+    .eq('psychologist_id', psychologistId).order('day_of_week', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
 // Date-specific overrides on top of the weekly pattern above -- a psychologist
 // picks an actual calendar date (not just a weekday) to add one-off hours or
 // mark a day off. Any override row for a date makes the weekly pattern for

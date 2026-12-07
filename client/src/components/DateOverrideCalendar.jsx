@@ -19,7 +19,9 @@ function pad(n) {
 // on a specific day -- distinct from the weekly recurring pattern above it.
 // Any override on a date makes the weekly pattern irrelevant for that date
 // (see db/psychologist_date_overrides.sql and the merge logic server-side).
-function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
+const DOW_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow, onWeeklyChanged }) {
   const today = new Date();
   const [viewYear, setViewYear] = useState(today.getFullYear());
   const [viewMonth, setViewMonth] = useState(today.getMonth());
@@ -28,6 +30,8 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
   const [selectedDate, setSelectedDate] = useState(null);
   const [form, setForm] = useState({ start_time: '09:00', end_time: '17:00' });
   const [formError, setFormError] = useState('');
+  const [applyDays, setApplyDays] = useState([1, 2, 3, 4, 5]); // Mon-Fri
+  const [applyMsg, setApplyMsg] = useState('');
   const [confirmDialog, setConfirmDialog] = useState(null);
   const { min_window_minutes: minWindow } = useSchedulingConfig();
 
@@ -80,7 +84,27 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
   const openModal = (dateStr) => {
     setSelectedDate(dateStr);
     setFormError('');
+    setApplyMsg('');
+    setApplyDays([1, 2, 3, 4, 5]);
     setForm({ start_time: '09:00', end_time: '17:00' });
+  };
+
+  // Copy this date's hours into the weekly default for the chosen weekdays.
+  const applyToWeekdays = async (windows) => {
+    setFormError(''); setApplyMsg('');
+    try {
+      const res = await fetch(`${API_URL}/psychologists/me/availability/weekly`, {
+        method: 'PUT',
+        headers: { ...authHeader(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days: applyDays, windows: windows.map((w) => ({ start_time: String(w.start_time).slice(0, 5), end_time: String(w.end_time).slice(0, 5) })) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setFormError(data.error || 'Could not update your weekly hours.'); return; }
+      onWeeklyChanged?.(data);
+      setApplyMsg(`Saved as your default hours for ${applyDays.length === 5 && [1, 2, 3, 4, 5].every((d) => applyDays.includes(d)) ? 'weekdays (Mon–Fri)' : applyDays.map((d) => DOW_SHORT[d]).join(', ')}.`);
+    } catch {
+      setFormError('Could not reach the server.');
+    }
   };
 
   // Save hours for the date; overlapping custom hours are replaced by the
@@ -308,6 +332,36 @@ function DateOverrideCalendar({ weeklyWindows, onRemoveWeeklyWindow }) {
                 ))
               )}
             </div>
+
+            {modalInfo.windows.length > 0 && (
+              <div className="rounded-xl bg-brand-primary/5 border border-brand-primary/15 p-4 mb-4">
+                <p className="text-sm font-semibold">Use these hours for other days</p>
+                <p className="text-xs text-brand-ink/55 mt-0.5">Sets them as your weekly default. You can still change or close any single date afterwards.</p>
+                <div className="flex flex-wrap gap-1.5 mt-3" role="group" aria-label="Days of the week">
+                  {[1, 2, 3, 4, 5, 6, 0].map((d) => {
+                    const on = applyDays.includes(d);
+                    return (
+                      <button key={d} type="button" aria-pressed={on}
+                        onClick={() => setApplyDays((prev) => (on ? prev.filter((x) => x !== d) : [...prev, d]))}
+                        className={`text-xs font-medium w-11 py-1.5 rounded-full border ${on ? 'bg-brand-primary text-white border-brand-primary' : 'border-brand-ink/15 text-brand-ink/60'}`}>
+                        {DOW_SHORT[d]}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button type="button" disabled={applyDays.length === 0}
+                  onClick={() => setConfirmDialog({
+                    title: 'Use these hours as your weekly default?',
+                    message: `Every ${applyDays.length === 5 && [1, 2, 3, 4, 5].every((d) => applyDays.includes(d)) ? 'weekday (Mon–Fri)' : [...applyDays].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => DOW_SHORT[d]).join(', ')} will use ${modalInfo.windows.map((w) => `${formatHour12(w.start_time)}–${formatHour12(w.end_time)}`).join(', ')}, replacing the current default hours for those days. Dates you already customized or closed keep their own hours, and booked sessions are not affected.`,
+                    confirmLabel: 'Apply',
+                    onConfirm: () => applyToWeekdays(modalInfo.windows),
+                  })}
+                  className="mt-3 w-full text-sm font-semibold px-4 py-2.5 rounded-full border border-brand-primary text-brand-primary hover:bg-brand-primary hover:text-white disabled:opacity-40">
+                  Apply to {applyDays.length === 5 && [1, 2, 3, 4, 5].every((d) => applyDays.includes(d)) ? 'weekdays (Mon–Fri)' : `${applyDays.length} day${applyDays.length === 1 ? '' : 's'}`}
+                </button>
+                {applyMsg && <p role="status" className="text-xs text-emerald-700 mt-2">{applyMsg}</p>}
+              </div>
+            )}
 
             {(() => {
               const s0 = timeToMinutes(form.start_time);

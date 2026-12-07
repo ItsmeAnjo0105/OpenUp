@@ -4,7 +4,6 @@ import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
 import { API_URL, authHeader } from '../config';
 import ExportReportButton from '../components/ExportReportButton';
-import AgeRiskAnalytics from '../components/AgeRiskAnalytics';
 import { accomplishmentSections, buildAccomplishment } from '../utils/lguReports';
 
 function currentMonthValue() {
@@ -84,9 +83,6 @@ function LguReport() {
         </>
       )}
 
-      <div className="mt-8 print:hidden">
-        <AgeRiskAnalytics endpoint="/lgu/me/age-analytics" scope="barangay" exportable orgOf={(d) => (d.barangay?.name ? `Barangay ${d.barangay.name}${d.barangay.city ? `, ${d.barangay.city}` : ''}` : '')} />
-      </div>
     </LguLayout>
   );
 }

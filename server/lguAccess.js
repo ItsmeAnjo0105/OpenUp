@@ -41,6 +41,7 @@ const GAD_SK_ALLOWED = [
   ['GET', /^\/lgu\/citywide-overview$/],
   ['GET', /^\/lgu\/me\/monthly-report$/],
   ['GET', /^\/lgu\/me\/engagement$/],
+  ['GET', /^\/lgu\/me\/risk-summary$/], // totals only -- never the individual alerts
   ['GET', /^\/lgu\/me\/psychologist-engagement$/],
   ['GET', /^\/lgu\/me\/export\/(wellness|monitoring|dashboard|psychologists)$/],
   ['GET', /^\/lgu\/me\/contact$/],
@@ -52,8 +53,8 @@ const GAD_SK_ALLOWED = [
 // Pages each role can open (the client hides the rest; the server blocks their data).
 const PAGE_ACCESS = {
   admin: 'all',
-  gad: ['/lgu/overview', '/lgu/heatmap', '/lgu/report', '/lgu/wellness-index', '/lgu/psychologists', '/lgu/programs', '/lgu/profile'],
-  sk: ['/lgu/overview', '/lgu/heatmap', '/lgu/report', '/lgu/wellness-index', '/lgu/psychologists', '/lgu/programs', '/lgu/profile'],
+  gad: ['/lgu/overview', '/lgu/risk-summary', '/lgu/heatmap', '/lgu/report', '/lgu/wellness-index', '/lgu/psychologists', '/lgu/programs', '/lgu/profile'],
+  sk: ['/lgu/overview', '/lgu/risk-summary', '/lgu/heatmap', '/lgu/report', '/lgu/wellness-index', '/lgu/psychologists', '/lgu/programs', '/lgu/profile'],
 };
 const PERMISSIONS = {
   admin: [
@@ -61,17 +62,17 @@ const PERMISSIONS = {
     'Monitor wellness trends and risk alerts', 'Manage residents and risk cases', 'Manage Care Credits, subscription and funding',
   ],
   gad: [
-    'View aggregated community wellness statistics', 'View the barangay heatmap and age demographics (totals only)',
+    'View aggregated community wellness statistics', 'View the Risk Alerts Summary (totals only, no names)', 'View the barangay heatmap and age demographics (totals only)',
     'View and export aggregated reports', 'Organize and update gender-focused wellness programs', 'Record program participation and outcomes',
   ],
   sk: [
-    'View aggregated youth and age-group wellness statistics', 'View the barangay heatmap (totals only)',
+    'View aggregated youth and age-group wellness statistics', 'View the Risk Alerts Summary, including youth (15–30) totals', 'View the barangay heatmap (totals only)',
     'View and export aggregated reports', 'Organize and update youth-focused wellness programs', 'Record program participation and outcomes',
   ],
 };
 const NOT_ALLOWED = [
   'Resident names and personal records', 'Journals, AI Companion conversations and individual assessments',
-  'Psychologist session notes', 'Risk cases and individual risk alerts', 'Care Credits, subscription and funding', 'Managing accounts',
+  'Psychologist session notes', 'Individual risk alerts and risk cases (who is at risk)', 'Care Credits, subscription and funding', 'Managing accounts',
 ];
 
 function createLguAccess({ supabase, app, requireAuth, requireRole, writeAudit, sendEmail, frontendUrl }) {

@@ -40,10 +40,11 @@ const groups = [
 
 // GAD / SK personnel start on their overview and only see the pages they can use.
 const OVERVIEW = item('Overview', '/lgu/overview', LayoutDashboard, 'bg-emerald-400/20');
+const RISK_SUMMARY = item('Risk Alerts Summary', '/lgu/risk-summary', TriangleAlert, 'bg-amber-400/20');
 function groupsFor(lguRole) {
   if (!lguRole || lguRole === 'admin') return groups;
   return groups
-    .map((g) => ({ ...g, items: [...(g.key === 'main' ? [OVERVIEW] : []), ...g.items.filter((i) => canOpenLguPage(lguRole, i.path))] }))
+    .map((g) => ({ ...g, items: [...(g.key === 'main' ? [OVERVIEW, RISK_SUMMARY] : []), ...g.items.filter((i) => canOpenLguPage(lguRole, i.path))] }))
     .filter((g) => g.items.length);
 }
 

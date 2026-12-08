@@ -63,6 +63,7 @@ import LguDataGovernance from './pages/LguDataGovernance';
 import LguPsychologistDirectory from './pages/LguPsychologistDirectory';
 import LguProfile from './pages/LguProfile';
 import LguOverview from './pages/LguOverview';
+import LguRiskSummary from './pages/LguRiskSummary';
 import LguPrograms from './pages/LguPrograms';
 import LguPersonnel from './pages/LguPersonnel';
 import AccountSetup from './pages/AccountSetup';
@@ -173,6 +174,7 @@ function App() {
       <Route path="/lgu/psychologists" element={<LguPsychologistDirectory />} />
       <Route path="/lgu/profile" element={<LguProfile />} />
       <Route path="/lgu/overview" element={<LguOverview />} />
+      <Route path="/lgu/risk-summary" element={<LguRiskSummary />} />
       <Route path="/lgu/programs" element={<LguPrograms />} />
       <Route path="/lgu/personnel" element={<LguPersonnel />} />
       <Route path="/messages" element={<Messages />} />

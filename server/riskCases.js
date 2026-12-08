@@ -273,6 +273,79 @@ function createRiskModule({ supabase, app, requireAuth, requireRole, getOwnBaran
     }
   });
 
+  // GET /lgu/me/risk-summary?range=week|month|quarter -- Risk Alerts SUMMARY for
+  // GAD and SK personnel (and the Administrator). Totals only: no names,
+  // reference IDs, initials, case details or links to residents. Any count
+  // under 5 is shown as "fewer than 5" so nobody can be singled out.
+  // SK's youth group follows the SK age range (15-30).
+  const SUMMARY_MIN = 5;
+  const SUMMARY_DAYS = { week: 7, month: 30, quarter: 90 };
+  const hide = (n) => (n >= SUMMARY_MIN ? n : null); // null = fewer than 5
+  function ageOn(birthdate, today) {
+    if (!birthdate) return null;
+    const [by, bm, bd] = String(birthdate).slice(0, 10).split('-').map(Number);
+    const [ty, tm, td] = today.split('-').map(Number);
+    return ty - by - (tm < bm || (tm === bm && td < bd) ? 1 : 0);
+  }
+  app.get('/lgu/me/risk-summary', ...lgu, async (req, res) => {
+    const key = SUMMARY_DAYS[req.query.range] ? req.query.range : 'month';
+    const days = SUMMARY_DAYS[key];
+    try {
+      const barangayId = await getOwnBarangayId(req.user.user_id);
+      if (!barangayId) return res.status(404).json({ error: 'Account not found' });
+      await syncBarangay(barangayId);
+      const today = ymd(new Date());
+      const from = addDays(today, -(days - 1));
+      const prevFrom = addDays(from, -days);
+      const [{ data: residents }, { data: alerts }, { data: cases }] = await Promise.all([
+        supabase.from('User').select('user_id, birthdate').eq('role', 'resident').eq('barangay_id', barangayId),
+        supabase.from('Risk_Alert').select('resident_id, priority, occurred_at').eq('barangay_id', barangayId).gte('occurred_at', dayStartIso(prevFrom)).lte('occurred_at', dayEndIso(today)),
+        supabase.from('Risk_Case').select('resident_id, priority, status').eq('barangay_id', barangayId),
+      ]);
+      const inPeriod = (alerts || []).filter((a) => ymd(new Date(a.occurred_at)) >= from);
+      const inPrev = (alerts || []).filter((a) => ymd(new Date(a.occurred_at)) < from);
+      const open = (cases || []).filter((k) => !['resolved', 'closed'].includes(k.status));
+      const birth = new Map((residents || []).map((r) => [r.user_id, r.birthdate]));
+      const groupOf = (id) => {
+        const age = ageOn(birth.get(id), today);
+        if (age == null) return 'unknown';
+        return age >= 15 && age <= 30 ? 'youth' : age > 30 ? 'adult' : 'unknown';
+      };
+      const uniq = (rows) => new Set(rows.map((r) => r.resident_id));
+      const flagged = uniq(inPeriod);
+      const byGroup = { youth: 0, adult: 0, unknown: 0 };
+      flagged.forEach((id) => { byGroup[groupOf(id)] += 1; });
+      const total = inPeriod.length; const prevTotal = inPrev.length;
+      // Weekly totals for the last 8 weeks (each hidden when under 5).
+      const weeks = [];
+      for (let i = 7; i >= 0; i -= 1) {
+        const ws = addDays(today, -(i * 7 + 6)); const we = addDays(today, -(i * 7));
+        weeks.push({ from: ws, to: we, alerts: 0 });
+      }
+      // The 8-week chart needs its own wider query.
+      const { data: wide } = await supabase.from('Risk_Alert').select('occurred_at').eq('barangay_id', barangayId).gte('occurred_at', dayStartIso(addDays(today, -55)));
+      for (const w of weeks) w.alerts = hide((wide || []).filter((a) => { const d = ymd(new Date(a.occurred_at)); return d >= w.from && d <= w.to; }).length);
+
+      res.json({
+        range: { key, from, to: today, days },
+        min_group_size: SUMMARY_MIN,
+        registered_residents: (residents || []).length,
+        alerts: { total: hide(total), ...Object.fromEntries(PRIORITIES.map((p) => [p, hide(inPeriod.filter((a) => a.priority === p).length)])) },
+        high_and_critical: hide(inPeriod.filter((a) => ['high', 'critical'].includes(a.priority)).length),
+        residents_with_alerts: hide(flagged.size),
+        open_cases: hide(open.length),
+        open_high_and_critical: hide(open.filter((k) => ['high', 'critical'].includes(k.priority)).length),
+        // Change vs the previous period of the same length, only when both are large enough to share.
+        trend: total >= SUMMARY_MIN && prevTotal >= SUMMARY_MIN ? { previous: prevTotal, change_pct: Math.round(((total - prevTotal) / prevTotal) * 100) } : null,
+        by_age_group: { youth: hide(byGroup.youth), adult: hide(byGroup.adult), unknown: hide(byGroup.unknown) },
+        weekly: weeks,
+      });
+    } catch (err) {
+      console.error('[risk summary]', err.message);
+      res.status(500).json({ error: 'Could not load the risk alerts summary.' });
+    }
+  });
+
   // GET /lgu/me/risk-cases/:id -- the case, with the resident's identity for
   // authorized safety follow-up (this view is recorded in the audit log).
   app.get('/lgu/me/risk-cases/:id', ...lgu, async (req, res) => {

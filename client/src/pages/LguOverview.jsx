@@ -75,6 +75,7 @@ function LguOverview() {
 
       <div className="flex flex-wrap gap-2 mt-4">
         <Link to="/lgu/programs" className="inline-flex items-center gap-1.5 text-sm font-semibold px-4 py-2 rounded-full bg-brand-primary text-white">Manage {role === 'gad' ? 'gender' : 'youth'}-focused programs <IconArrowRight size={15} /></Link>
+        <Link to="/lgu/risk-summary" className="inline-flex items-center gap-1.5 text-sm font-medium px-4 py-2 rounded-full border border-brand-ink/20">Risk alerts summary</Link>
         <Link to="/lgu/report" className="inline-flex items-center gap-1.5 text-sm font-medium px-4 py-2 rounded-full border border-brand-ink/20">Accomplishment report</Link>
         <Link to="/lgu/heatmap" className="inline-flex items-center gap-1.5 text-sm font-medium px-4 py-2 rounded-full border border-brand-ink/20">Heatmap</Link>
       </div>

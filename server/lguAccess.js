@@ -163,11 +163,24 @@ function createLguAccess({ supabase, app, requireAuth, requireRole, writeAudit, 
     return target;
   }
 
-  async function sendInvite(user, barangayName, inviterName) {
+  // Invitation links must open on any phone, so never point them at localhost:
+  // use the site the Administrator is on (if public), else FRONTEND_URL (if
+  // public), else the live site. Local and live share one database, so an
+  // invitation made locally can be completed on the live site.
+  const isLocal = (u) => !u || /\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)/i.test(u);
+  function inviteBase(req) {
+    const origin = req?.headers?.origin;
+    if (origin && !isLocal(origin) && /^https:\/\//.test(origin)) return origin.replace(/\/$/, '');
+    const configured = frontendUrl();
+    if (!isLocal(configured)) return configured.replace(/\/$/, '');
+    return (process.env.PUBLIC_APP_URL || 'https://open-up-ucmain.vercel.app').replace(/\/$/, '');
+  }
+
+  async function sendInvite(req, user, barangayName, inviterName) {
     const token = crypto.randomBytes(32).toString('hex');
     const expires = new Date(Date.now() + INVITE_HOURS * 3600000).toISOString();
     await supabase.from('User').update({ invite_token_hash: crypto.createHash('sha256').update(token).digest('hex'), invite_expires_at: expires }).eq('user_id', user.user_id);
-    const link = `${frontendUrl()}/account-setup?token=${token}`;
+    const link = `${inviteBase(req)}/account-setup?token=${token}`;
     const mail = await sendEmail({
       to: user.email, toName: user.name,
       subject: `You're invited to OpenUp as ${LGU_ROLES[user.lgu_role]}`,
@@ -201,7 +214,7 @@ function createLguAccess({ supabase, app, requireAuth, requireRole, writeAudit, 
       name, email, password: placeholder, role: 'lgu', lgu_role: role, barangay_id: req.lguMe.barangay_id, status: 'invited', created_by: req.user.user_id,
     }]).select(personnelCols).single();
     if (error) return res.status(500).json({ error: error.message });
-    const invite = await sendInvite(user, await barangayNameOf(req.lguMe.barangay_id), req.lguMe.name);
+    const invite = await sendInvite(req, user, await barangayNameOf(req.lguMe.barangay_id), req.lguMe.name);
     writeAudit({ actor: req.user, action: `Created ${LGU_ROLES[role]} account (invited ${email})`, resourceType: 'lgu_personnel', resourceId: user.user_id });
     res.status(201).json({ personnel: serialize({ ...user, invite_expires_at: invite.expires_at }), invite });
   });
@@ -250,7 +263,7 @@ function createLguAccess({ supabase, app, requireAuth, requireRole, writeAudit, 
     if (!(await rolesReady())) return needsMigration(res);
     const target = await ownPersonnel(req, res); if (!target) return undefined;
     if (target.status !== 'invited') return res.status(409).json({ error: target.activated_at ? 'This account is already activated.' : 'Reactivate this account first.' });
-    const invite = await sendInvite(target, await barangayNameOf(req.lguMe.barangay_id), req.lguMe.name);
+    const invite = await sendInvite(req, target, await barangayNameOf(req.lguMe.barangay_id), req.lguMe.name);
     writeAudit({ actor: req.user, action: `Resent invitation to ${target.email}`, resourceType: 'lgu_personnel', resourceId: target.user_id });
     res.json({ invite });
   });

@@ -22,7 +22,7 @@ function Signup() {
             onLoggedIn={(data) => {
               localStorage.setItem('openup_token', data.token);
               localStorage.setItem('openup_user', JSON.stringify(data.user));
-              navigate(dashboardPathForRole(data.user.role));
+              navigate(dashboardPathForRole(data.user.role, data.user.lgu_role));
             }}
           />
         </div>

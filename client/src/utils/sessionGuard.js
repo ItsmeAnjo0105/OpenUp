@@ -33,7 +33,7 @@ export function useSessionGuard(role) {
   useEffect(() => {
     if (!user || !token) { navigate('/', { state: { authMode: 'login' } }); return undefined; }
     if (user.role !== role) {
-      navigate(role === 'resident' ? dashboardPathForRole(user.role) : '/', role === 'resident' ? undefined : { state: { authMode: 'login' } });
+      navigate(role === 'resident' ? dashboardPathForRole(user.role, user.lgu_role) : '/', role === 'resident' ? undefined : { state: { authMode: 'login' } });
       return undefined;
     }
     if (ready) return undefined;

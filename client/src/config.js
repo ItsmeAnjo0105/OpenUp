@@ -16,9 +16,10 @@ export function getStoredUser() {
 }
 
 // Where each role lands after login.
-export function dashboardPathForRole(role) {
+export function dashboardPathForRole(role, lguRole) {
   if (role === 'psychologist') return '/psychologist/dashboard';
   if (role === 'admin') return '/admin/dashboard';
-  if (role === 'lgu') return '/lgu/dashboard';
+  // GAD and SK personnel start on their own overview (aggregated data only).
+  if (role === 'lgu') return lguRole && lguRole !== 'admin' ? '/lgu/overview' : '/lgu/dashboard';
   return '/dashboard';
 }

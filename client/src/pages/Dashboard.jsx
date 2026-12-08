@@ -81,8 +81,6 @@ function Dashboard() {
   });
 
   const [bookingActionError, setBookingActionError] = useState('');
-  const [reschedulingId, setReschedulingId] = useState(null);
-  const [rescheduleValue, setRescheduleValue] = useState('');
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [sessionTab, setSessionTab] = useState('upcoming');
 
@@ -114,30 +112,7 @@ function Dashboard() {
     });
   };
 
-  const handleReschedule = async (bookingId) => {
-    if (!rescheduleValue) return;
-    setBookingActionError('');
-    try {
-      const res = await fetch(`${API_URL}/bookings/${bookingId}/reschedule`, {
-        method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('openup_token')}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ schedule: rescheduleValue }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setBookingActionError(data.error || 'Could not reschedule this booking.');
-        return;
-      }
-      setReschedulingId(null);
-      setRescheduleValue('');
-      loadBookings();
-    } catch {
-      setBookingActionError('Could not reach the server.');
-    }
-  };
+
 
 
   const handleLogMood = async (emotion) => {
@@ -321,15 +296,14 @@ function Dashboard() {
                         )}
                         {canManage && (
                           <>
-                            <button
-                              onClick={() => {
-                                setReschedulingId(reschedulingId === b.booking_id ? null : b.booking_id);
-                                setRescheduleValue('');
-                              }}
-                              className="text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 hover:bg-brand-primary/5 hover:border-brand-primary/40 transition-colors"
-                            >
-                              {t('Reschedule')}
-                            </button>
+                            {(
+                              <Link
+                                to={`/appointments?id=${b.booking_id}&reschedule=1`}
+                                className="text-xs font-medium px-3 py-1.5 rounded-full border border-brand-ink/20 hover:bg-brand-primary/5 hover:border-brand-primary/40 transition-colors"
+                              >
+                                {t('Reschedule')}
+                              </Link>
+                            )}
                             {!isPaid && (
                               <button
                                 onClick={() => confirmCancelBooking(b.booking_id)}
@@ -343,28 +317,6 @@ function Dashboard() {
                       </div>
                     </div>
 
-                    {reschedulingId === b.booking_id && (
-                      <div className="mt-3 flex items-center gap-2">
-                        <input
-                          type="datetime-local"
-                          value={rescheduleValue}
-                          onChange={(e) => setRescheduleValue(e.target.value)}
-                          className="border border-brand-ink/15 rounded-lg px-3 py-1.5 text-sm"
-                        />
-                        <button
-                          onClick={() => handleReschedule(b.booking_id)}
-                          disabled={!rescheduleValue}
-                          className="text-xs font-medium px-3 py-1.5 rounded-full bg-brand-primary text-white disabled:opacity-60"
-                        >
-                          {t('Confirm new time')}
-                        </button>
-                      </div>
-                    )}
-                    {reschedulingId === b.booking_id && b.status === 'confirmed' && (
-                      <p className="text-xs text-brand-ink/50 mt-2">
-                        {t('Your session stays confirmed and paid — only the time changes.')}
-                      </p>
-                    )}
                   </div>
                 );
               })}

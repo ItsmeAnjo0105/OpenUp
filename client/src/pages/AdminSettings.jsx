@@ -66,6 +66,12 @@ function AdminSettings() {
     }
   };
 
+  const resched = {
+    max: settings.find((x) => x.key === 'reschedule_max_requests'),
+    hours: settings.find((x) => x.key === 'reschedule_min_hours'),
+    approval: settings.find((x) => x.key === 'reschedule_require_approval'),
+    urgent: settings.find((x) => x.key === 'reschedule_allow_urgent'),
+  };
   const maintenanceMode = settings.find((s) => s.key === 'maintenance_mode');
   const platformName = settings.find((s) => s.key === 'platform_name');
 
@@ -132,6 +138,35 @@ function AdminSettings() {
       </div>
 
       <div className="bg-brand-surface rounded-2xl shadow-sm p-6 mb-6">
+        <h2 className="font-display text-base font-semibold mb-1">Appointment Rescheduling Policy</h2>
+        <p className="text-xs text-brand-ink/50 mb-4">Applies to residents' rescheduling requests. Completed, cancelled and past appointments can never be rescheduled, and a rescheduled paid appointment keeps its original payment.</p>
+        {!resched.max ? (
+          <p className="text-sm text-amber-700">Run db/panel_recommendations.sql in Supabase to enable these settings (defaults: 2 requests, 24 hours, approval required, urgent requests allowed).</p>
+        ) : (
+          <div className="divide-y divide-brand-ink/10">
+            {[[resched.max, 'Maximum requests per appointment', 0, 10], [resched.hours, 'Minimum notice (hours before the appointment)', 0, 168]].map(([row, label, min, max]) => (
+              <div key={row.key} className="flex items-center justify-between gap-3 py-3">
+                <p className="text-sm font-medium">{label}</p>
+                <input type="number" min={min} max={max} defaultValue={row.value} aria-label={label}
+                  onBlur={(e) => { const v = Math.min(max, Math.max(min, Math.round(Number(e.target.value) || 0))); if (String(v) !== row.value) confirmAction({ title: 'Change Rescheduling Policy', message: `${label}: ${row.value} → ${v}. This applies to new rescheduling requests.`, confirmLabel: 'Save', tone: 'neutral', onConfirm: () => updateSetting(row.key, String(v)) }); }}
+                  className="border border-brand-ink/15 rounded-lg px-3 py-1.5 text-sm w-24" />
+              </div>
+            ))}
+            {[[resched.approval, 'Psychologist approval required', 'When off, a request is approved automatically if the new time is free.'], [resched.urgent, 'Allow urgent requests', 'Inside the minimum notice, requests are sent marked Urgent instead of being blocked.']].map(([row, label, hint]) => row && (
+              <div key={row.key} className="flex items-center justify-between gap-3 py-3">
+                <div><p className="text-sm font-medium">{label}</p><p className="text-xs text-brand-ink/50">{hint}</p></div>
+                <button type="button" role="switch" aria-checked={row.value === 'true'} disabled={saving === row.key}
+                  onClick={() => confirmAction({ title: 'Change Rescheduling Policy', message: `${label}: ${row.value === 'true' ? 'On → Off' : 'Off → On'}.`, confirmLabel: 'Save', tone: 'neutral', onConfirm: () => updateSetting(row.key, row.value === 'true' ? 'false' : 'true') })}
+                  className={`text-xs font-semibold px-4 py-2 rounded-full ${row.value === 'true' ? 'bg-brand-primary text-white' : 'border border-brand-ink/20 text-brand-ink/70'}`}>
+                  {row.value === 'true' ? 'On' : 'Off'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="bg-brand-surface rounded-2xl shadow-sm p-6 mb-6">
         <h2 className="font-display text-base font-semibold mb-1">Backup & Maintenance</h2>
         <p className="text-xs text-brand-ink/50 mb-4">
           Exports a snapshot of platform-wide aggregate counts (never raw resident records) for your own
@@ -154,11 +189,11 @@ function AdminSettings() {
           <IconShieldLock size={16} /> Manage Roles & Permissions
         </h2>
         <p className="text-sm text-brand-ink/60">
-          Not built. Every role check in this app (resident/psychologist/lgu/admin) is hardcoded in the
-          backend via a <code className="text-xs bg-brand-ink/10 px-1 rounded">requireRole()</code> guard
-          on each route -- there's no dynamic permissions table or editor. Making roles genuinely
-          admin-configurable would mean redesigning the authorization layer itself, not adding a settings
-          page on top of it.
+          Roles are enforced on the server for every request: resident, psychologist, Super Admin, and LGU
+          accounts with three LGU roles -- LGU Administrator (created by you under LGU Accounts), and GAD
+          and SK Personnel (invited by each barangay's LGU Administrator). GAD and SK see aggregated
+          reports and their own programs only, never private resident records. You can see and deactivate
+          personnel under LGU Accounts.
         </p>
       </div>
     </AdminLayout>

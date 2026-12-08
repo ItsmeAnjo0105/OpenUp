@@ -3,6 +3,7 @@ import {
   IconBuildingBank, IconCircleCheck, IconClockExclamation, IconHourglass,
   IconPlus, IconX, IconEye, IconUserOff, IconMapPin, IconPhone, IconCreditCard, IconUsers,
 } from '@tabler/icons-react';
+import { confirmAction } from '../utils/confirm';
 import AdminLayout from '../components/AdminLayout';
 import AdminTopBar from '../components/AdminTopBar';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -66,7 +67,12 @@ function AdminLguAccounts() {
   const [manageError, setManageError] = useState('');
   const [manageSaving, setManageSaving] = useState(false);
 
+  const [personnel, setPersonnel] = useState([]);
+  const loadPersonnel = () => fetch(`${API_URL}/admin/lgu-personnel`, { headers: authHeader() })
+    .then((r) => (r.ok ? r.json() : null)).then((d) => setPersonnel(d?.personnel || [])).catch(() => {});
+
   const load = () => {
+    loadPersonnel();
     Promise.all([
       fetch(`${API_URL}/admin/lgu-accounts`, { headers: authHeader() }).then((res) => res.json().then((data) => ({ ok: res.ok, data }))),
       fetch(`${API_URL}/admin/subscriptions`, { headers: authHeader() }).then((res) => res.json().then((data) => ({ ok: res.ok, data }))),
@@ -536,6 +542,8 @@ function AdminLguAccounts() {
       {viewTarget && (
         <BarangayDetails
           row={viewTarget}
+          personnel={personnel.filter((p) => p.barangay_id === viewTarget.barangay_id)}
+          onPersonnelChanged={loadPersonnel}
           onClose={() => setViewTarget(null)}
           onManage={() => { const r = viewTarget; setViewTarget(null); openManage(r); }}
         />
@@ -642,7 +650,35 @@ function Item({ label, children }) {
 
 // Everything about one barangay's account at a glance: who to contact, the
 // login, the subscription and the Care Credit budget.
-function BarangayDetails({ row: r, onClose, onManage }) {
+// Super Admin oversight of a barangay's GAD / SK personnel (deactivate, never delete).
+function PersonnelSection({ personnel, onChanged }) {
+  const act = (p, action) => confirmAction({
+    title: action === 'deactivate' ? 'Deactivate Personnel' : 'Reactivate Personnel',
+    message: action === 'deactivate' ? `${p.name} (${p.role_label}) will no longer be able to sign in. Their history is kept.` : `${p.name} will be able to sign in again.`,
+    cancelLabel: 'Go Back', confirmLabel: action === 'deactivate' ? 'Yes, Deactivate' : 'Yes, Reactivate', tone: action === 'deactivate' ? 'warning' : 'neutral',
+    onConfirm: async () => {
+      const res = await fetch(`${API_URL}/admin/lgu-personnel/${p.user_id}/${action}`, { method: 'POST', headers: authHeader() });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) return { error: d.error || 'Could not update this account.' };
+      onChanged();
+      return undefined;
+    },
+  });
+  return (
+    <Section title={`GAD / SK personnel (${personnel.length})`} icon={IconUsers}>
+      {personnel.length === 0 ? <p className="text-xs text-brand-ink/50">None yet. The barangay's LGU Administrator invites them under User Management.</p> : personnel.map((p) => (
+        <div key={p.user_id} className="flex items-center justify-between gap-2">
+          <div className="min-w-0"><p className="text-sm font-medium truncate">{p.name} <span className="text-xs font-normal text-brand-ink/50">· {p.role_label}</span></p><p className="text-[11px] text-brand-ink/50 truncate">{p.email} · {p.status === 'suspended' ? 'Deactivated' : p.status === 'active' ? 'Active' : 'Invitation pending'}</p></div>
+          {p.status === 'suspended'
+            ? <button type="button" onClick={() => act(p, 'reactivate')} className="shrink-0 text-xs font-medium px-3 py-1 rounded-full border border-emerald-300 text-emerald-700">Reactivate</button>
+            : <button type="button" onClick={() => act(p, 'deactivate')} className="shrink-0 text-xs font-medium px-3 py-1 rounded-full border border-red-300 text-red-600">Deactivate</button>}
+        </div>
+      ))}
+    </Section>
+  );
+}
+
+function BarangayDetails({ row: r, onClose, onManage, personnel = [], onPersonnelChanged }) {
   const sub = STATUS_META[r.subscription_status] || STATUS_META.inactive;
   const loginActive = r.account_status !== 'suspended';
   const funded = Number(r.budget_funded) || 0;
@@ -693,6 +729,8 @@ function BarangayDetails({ row: r, onClose, onManage }) {
             </Item>
             {r.upcoming_plan && <Item label="Next plan">{r.upcoming_plan}</Item>}
           </Section>
+
+          <PersonnelSection personnel={personnel} onChanged={onPersonnelChanged} />
 
           <Section title="Residents & Care Credit budget" icon={IconUsers}>
             <Item label="Registered residents">{Number(r.resident_count).toLocaleString()}</Item>

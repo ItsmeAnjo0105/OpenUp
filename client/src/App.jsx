@@ -62,6 +62,10 @@ import LguWellnessIndex from './pages/LguWellnessIndex';
 import LguDataGovernance from './pages/LguDataGovernance';
 import LguPsychologistDirectory from './pages/LguPsychologistDirectory';
 import LguProfile from './pages/LguProfile';
+import LguOverview from './pages/LguOverview';
+import LguPrograms from './pages/LguPrograms';
+import LguPersonnel from './pages/LguPersonnel';
+import AccountSetup from './pages/AccountSetup';
 import Messages from './pages/Messages';
 import PaymentResult from './pages/PaymentResult';
 import Resources from './pages/Resources';
@@ -107,6 +111,7 @@ function App() {
       <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/account-setup" element={<AccountSetup />} />
       <Route path="/signup" element={<Signup />} />
       <Route path="/privacy-policy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsAndConditions />} />
@@ -167,6 +172,9 @@ function App() {
       <Route path="/lgu/data-governance" element={<LguDataGovernance />} />
       <Route path="/lgu/psychologists" element={<LguPsychologistDirectory />} />
       <Route path="/lgu/profile" element={<LguProfile />} />
+      <Route path="/lgu/overview" element={<LguOverview />} />
+      <Route path="/lgu/programs" element={<LguPrograms />} />
+      <Route path="/lgu/personnel" element={<LguPersonnel />} />
       <Route path="/messages" element={<Messages />} />
       <Route path="/anonymous-chat" element={<Navigate to="/messages" replace />} />
       <Route path="/payment/result" element={<PaymentResult />} />

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   IconPhoneCall, IconPlus, IconPencil, IconEye, IconPower, IconX, IconLoader2, IconCircleCheck, IconClock, IconAlertTriangle,
 } from '@tabler/icons-react';
-import { API_URL, authHeader } from '../config';
+import { API_URL, authHeader, getStoredUser } from '../config';
+import { lguRoleOf } from '../utils/lguAccess';
 import { confirmAction } from '../utils/confirm';
 import { showToast } from '../utils/toast';
 
@@ -129,6 +130,8 @@ function Details({ contact, categories, onClose }) {
 }
 
 function LguEmergencyContacts() {
+  // GAD / SK personnel can view the list; only the LGU Administrator edits it.
+  const readOnly = lguRoleOf(getStoredUser()) !== 'admin';
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(null); // null | 'new' | contact
@@ -159,7 +162,7 @@ function LguEmergencyContacts() {
             <h2 className="font-display text-xl font-semibold flex items-center gap-2"><IconPhoneCall size={20} className="text-brand-primary" /> Emergency Contacts</h2>
             <p className="text-brand-ink/60 text-sm">The local hotlines your residents see on their dashboard and in the AI Companion. New contacts and changes are verified by OpenUp first.</p>
           </div>
-          <button type="button" onClick={() => setEditing('new')} disabled={!data} className="inline-flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 rounded-full bg-brand-primary text-white disabled:opacity-50"><IconPlus size={16} /> Add Emergency Contact</button>
+          {!readOnly && <button type="button" onClick={() => setEditing('new')} disabled={!data} className="inline-flex items-center gap-1.5 text-sm font-semibold px-4 py-2.5 rounded-full bg-brand-primary text-white disabled:opacity-50"><IconPlus size={16} /> Add Emergency Contact</button>}
         </div>
 
         {error && <p className="mt-4 text-sm text-red-700 bg-red-50 rounded-xl px-4 py-3">{error}</p>}
@@ -188,8 +191,8 @@ function LguEmergencyContacts() {
                     <td className="py-3 px-3 text-xs text-brand-ink/60 whitespace-nowrap">{fmtWhen(c.updated_at || c.created_at)}<span className="block">{c.Editor?.name || c.Creator?.name || ''}</span></td>
                     <td className="py-3 px-4">
                       <div className="flex justify-end gap-1.5">
-                        <button type="button" onClick={() => setEditing(c)} title="Edit" aria-label={`Edit ${c.name}`} className="p-2 rounded-full border border-brand-ink/15 hover:bg-brand-ink/5"><IconPencil size={14} /></button>
-                        <button type="button" onClick={() => toggleActive(c)} title={c.is_active === false ? 'Activate' : 'Deactivate'} aria-label={`${c.is_active === false ? 'Activate' : 'Deactivate'} ${c.name}`} className={`p-2 rounded-full border ${c.is_active === false ? 'border-emerald-300 text-emerald-700' : 'border-red-200 text-red-600'}`}><IconPower size={14} /></button>
+                        {!readOnly && <button type="button" onClick={() => setEditing(c)} title="Edit" aria-label={`Edit ${c.name}`} className="p-2 rounded-full border border-brand-ink/15 hover:bg-brand-ink/5"><IconPencil size={14} /></button>}
+                        {!readOnly && <button type="button" onClick={() => toggleActive(c)} title={c.is_active === false ? 'Activate' : 'Deactivate'} aria-label={`${c.is_active === false ? 'Activate' : 'Deactivate'} ${c.name}`} className={`p-2 rounded-full border ${c.is_active === false ? 'border-emerald-300 text-emerald-700' : 'border-red-200 text-red-600'}`}><IconPower size={14} /></button>}
                         <button type="button" onClick={() => setViewing(c)} title="View details" aria-label={`View details of ${c.name}`} className="p-2 rounded-full border border-brand-ink/15 hover:bg-brand-ink/5"><IconEye size={14} /></button>
                       </div>
                     </td>

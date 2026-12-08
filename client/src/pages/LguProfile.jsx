@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { IconUserCircle } from '@tabler/icons-react';
 import LguLayout from '../components/LguLayout';
 import LguTopBar from '../components/LguTopBar';
-import { API_URL, authHeader } from '../config';
+import { API_URL, authHeader, getStoredUser } from '../config';
+import { lguRoleOf } from '../utils/lguAccess';
 import { confirmAction } from '../utils/confirm';
 import PrivacyConsentCard from '../components/PrivacyConsentCard';
 import { playHover, playClick } from '../utils/sound';
@@ -13,6 +14,8 @@ function initials(name) {
 }
 
 function LguProfile() {
+  // The barangay's contact number is managed by the LGU Administrator only.
+  const isPersonnel = lguRoleOf(getStoredUser()) !== 'admin';
   const [account, setAccount] = useState(null);
   const [barangay, setBarangay] = useState(null);
   const [form, setForm] = useState({ name: '', email: '', contact_number: '', current_password: '', new_password: '' });
@@ -49,7 +52,7 @@ function LguProfile() {
     setSuccess('');
     setSaving(true);
     try {
-      if (form.contact_number.trim() !== savedContact) {
+      if (!isPersonnel && form.contact_number.trim() !== savedContact) {
         const cr = await fetch(`${API_URL}/lgu/me/contact`, {
           method: 'PATCH', headers: { ...authHeader(), 'Content-Type': 'application/json' },
           body: JSON.stringify({ contact_number: form.contact_number.trim() }),
@@ -132,7 +135,7 @@ function LguProfile() {
             }}
             className="space-y-4"
           >
-            <div>
+            {!isPersonnel && <div>
               <label className="text-sm font-medium block mb-1">Barangay contact number</label>
               <input
                 type="tel" inputMode="tel" autoComplete="tel" placeholder="e.g. 0917 123 4567 or (032) 123 4567"
@@ -141,7 +144,7 @@ function LguProfile() {
                 required
                 className="w-full border border-brand-ink/15 rounded-lg px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-brand-primary"
               />
-            </div>
+            </div>}
             <div>
               <label className="text-sm font-medium block mb-1">Email</label>
               <input

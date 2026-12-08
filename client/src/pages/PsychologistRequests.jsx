@@ -4,6 +4,7 @@ import PsychologistLayout from '../components/PsychologistLayout';
 import PsychologistTopBar from '../components/PsychologistTopBar';
 import AppointmentDetailModal from '../components/calendar/AppointmentDetailModal';
 import BarangayReferrals from '../components/BarangayReferrals';
+import RescheduleRequestsPanel from '../components/RescheduleRequestsPanel';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
 
@@ -49,7 +50,7 @@ function PsychologistRequests() {
           <h1 className="font-display text-2xl font-semibold flex items-center gap-2">
             Appointment Requests <IconLeaf size={20} className="text-brand-primary" />
           </h1>
-          <p className="text-brand-ink/60 text-sm">Accept or decline residents asking to book you.</p>
+          <p className="text-brand-ink/60 text-sm">Accept or decline residents asking to book you, and respond to rescheduling requests.</p>
         </div>
         <PsychologistTopBar />
       </div>
@@ -57,6 +58,10 @@ function PsychologistRequests() {
       {error && <p className="text-sm text-red-600 mb-3 mt-4">{error}</p>}
 
       <div className="mt-6"><BarangayReferrals /></div>
+
+      <RescheduleRequestsPanel />
+
+      <h2 className="font-display text-lg font-semibold mt-8">New appointment requests</h2>
 
       {requests.length === 0 ? (
         <p className="text-sm text-brand-ink/50 mt-6">No pending requests.</p>

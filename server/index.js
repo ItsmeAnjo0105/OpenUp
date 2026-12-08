@@ -538,6 +538,8 @@ const AUDITED_READS = [
   /^\/lgu\/me\/residents$/, // a Barangay Administrator opening their resident list
   /^\/admin\/barangays\/\d+\/analytics$/, // Super Admin opening a barangay's monitoring detail
   /^\/lgu\/me\/monitoring$/, // Barangay Administrator opening their monitoring page
+  /^\/lgu\/me\/monthly-report$/, // LGU personnel opening the accomplishment report
+  /^\/lgu\/me\/export\/[a-z-]+$/, // LGU report exports
   /^\/lgu\/me\/risk-cases\/\d+$/, // opening a risk case (shows the resident's identity)
   /^\/admin\/escalations\/\d+$/, // Super Admin opening an emergency escalation (shows the resident's identity)
   /^\/psychologists\/me\/clients\/\d+\/(profile|notes)$/, // a psychologist opening a client's profile or private notes
@@ -575,6 +577,18 @@ app.use((req, res, next) => {
 });
 
 seedPrivacyPolicy().then(seedLguPolicy);
+
+// LGU role-based access (LGU Administrator / GAD / SK) -- see lguAccess.js.
+// Registered here, before every route, so its guard runs first.
+const lguAccess = require('./lguAccess').createLguAccess({
+  supabase, app, requireAuth, requireRole, writeAudit,
+  sendEmail: (...a) => require('./mailer').sendEmail(...a),
+  frontendUrl: () => process.env.FRONTEND_URL || 'http://localhost:5173',
+});
+// Queries for "the barangay's LGU account" mean its LGU Administrator.
+async function onlyLguAdmins(query) {
+  return (await lguAccess.rolesReady()) ? query.or('lgu_role.is.null,lgu_role.eq.admin') : query;
+}
 
 // For the older routes that take the user id from the URL/body instead of a
 // token (mood check-in, bookings, insights...): look up that user's role and
@@ -1343,13 +1357,13 @@ async function getLguUserIdForBarangay(barangayId) {
   if (!barangayId) return null;
   // The barangay's office account (the oldest one, if a barangay ever has two --
   // .maybeSingle() would error and silently drop the notification).
-  const { data } = await supabase
+  const { data } = await onlyLguAdmins(supabase
     .from('User')
     .select('user_id')
     .eq('role', 'lgu')
     .eq('barangay_id', barangayId)
     .order('user_id', { ascending: true })
-    .limit(1);
+    .limit(1));
   return data?.[0]?.user_id || null;
 }
 
@@ -2844,8 +2858,8 @@ app.patch('/admin/lgu-accounts/:id/status', requireAuth, requireRole('admin'), a
 // reactivate/delete reuse the generic /admin/users/:id routes above -- they
 // already work for any role.
 app.get('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, res) => {
-  const q = (cols) => supabase.from('User').select(`user_id, name, email, barangay_id, status, created_at, Barangay(${cols})`)
-    .eq('role', 'lgu').order('created_at', { ascending: false });
+  const q = async (cols) => onlyLguAdmins(supabase.from('User').select(`user_id, name, email, barangay_id, status, created_at, Barangay(${cols})`)
+    .eq('role', 'lgu').order('created_at', { ascending: false }));
   let { data, error } = await q('name, city, contact_number');
   if (error && /contact_number/.test(error.message)) ({ data, error } = await q('name, city')); // before db/items_11_15.sql
 
@@ -2904,14 +2918,14 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
     .single();
   if (barangayError || !barangay) return res.status(404).json({ error: 'Barangay not found' });
 
-  const { data: existingForBarangay } = await supabase
+  const { data: existingForBarangay } = await onlyLguAdmins(supabase
     .from('User')
     .select('user_id')
     .eq('role', 'lgu')
     .eq('barangay_id', barangay_id)
-    .limit(1);
+    .limit(1));
   if (existingForBarangay && existingForBarangay.length > 0) {
-    return res.status(409).json({ error: 'This barangay already has an LGU account' });
+    return res.status(409).json({ error: 'This barangay already has an LGU Administrator account' });
   }
 
   const { data: existingEmail } = await supabase.from('User').select('user_id').eq('email', email).limit(1);
@@ -2929,7 +2943,7 @@ app.post('/admin/lgu-accounts', requireAuth, requireRole('admin'), async (req, r
   const hashedPassword = await bcrypt.hash(password, 10);
   const { data, error } = await supabase
     .from('User')
-    .insert([{ name, email, password: hashedPassword, role: 'lgu', barangay_id, status: 'active' }])
+    .insert([{ name, email, password: hashedPassword, role: 'lgu', barangay_id, status: 'active', ...((await lguAccess.rolesReady()) ? { lgu_role: 'admin', created_by: req.user.user_id, activated_at: new Date().toISOString() } : {}) }])
     .select('user_id, name, email, barangay_id, status');
 
   if (error) return res.status(500).json({ error: error.message });
@@ -4942,7 +4956,7 @@ app.get('/admin/subscription-requests/:id', requireAuth, requireRole('admin'), a
   const [{ data: barangay }, { data: sub }, { data: lgu }, credits, { data: history }] = await Promise.all([
     supabase.from('Barangay').select('barangay_id, name, city').eq('barangay_id', request.barangay_id).maybeSingle(),
     supabase.from('Subscription').select('*').eq('barangay_id', request.barangay_id).maybeSingle(),
-    supabase.from('User').select('user_id, name, email, status, created_at').eq('role', 'lgu').eq('barangay_id', request.barangay_id).maybeSingle(),
+    onlyLguAdmins(supabase.from('User').select('user_id, name, email, status, created_at').eq('role', 'lgu').eq('barangay_id', request.barangay_id).limit(1)).then((r) => ({ ...r, data: r.data?.[0] || null })),
     remainingCreditsOf(request.barangay_id),
     supabase.from('Subscription_History').select('*').eq('request_id', request.request_id).order('created_at', { ascending: true }),
   ]);
@@ -5142,7 +5156,7 @@ app.get('/lgu/citywide-overview', requireAuth, requireRole('lgu'), async (req, r
   const rangeDays = HEATMAP_RANGE_DAYS[req.query.range] || HEATMAP_RANGE_DAYS.week;
   try {
     // Their own barangay is never suppressed: they already see its flagged residents.
-    res.json(await computeCitywideOverview(rangeDays, { exceptBarangayId: await getOwnBarangayId(req.user.user_id) }));
+    res.json(await computeCitywideOverview(rangeDays, req.lguRole && req.lguRole !== 'admin' ? {} : { exceptBarangayId: await getOwnBarangayId(req.user.user_id) }));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -5320,6 +5334,12 @@ require('./psychologistFeedback').createPsychologistFeedback({
 
 // Super Admin finances (subscription & session earnings, settings, reports) -- see finance.js.
 require('./finance').createFinance({ supabase, app, requireAuth, requireRole, writeAudit, fetchAllRows: (b) => fetchAllRows(b) });
+
+// Resident rescheduling requests with a required reason -- see rescheduling.js.
+require('./rescheduling').createRescheduling({
+  supabase, app, requireAuth, requireRole, isOfferedSlot, notifyUser, writeAudit, fmtDate, fmtTime, drName, paymentDueAt,
+  getOwnPsychologistId: (...a) => getOwnPsychologistId(...a), residentLink: RESIDENT_APPT_LINK, psychLink: PSYCH_APPT_LINK,
+});
 
 require('./adminAppointments').createAdminAppointments({
   supabase, app, requireAuth, requireRole, fetchAllRows, isOfferedSlot,
@@ -6093,6 +6113,9 @@ app.post('/bookings/:id/cancel', requireAuth, requireRole('resident'), async (re
 // PATCH /bookings/:id/reschedule — body: { schedule }. A confirmed booking resets to
 // 'pending' so the psychologist re-accepts the new time — see db/reschedule_booking.sql.
 app.patch('/bookings/:id/reschedule', requireAuth, requireRole('resident'), async (req, res) => {
+  // Replaced by POST /bookings/:id/reschedule-requests (reason + psychologist approval).
+  return res.status(410).json({ error: 'Please use Reschedule Appointment: choose a new time and a reason, and your psychologist will approve it.' });
+  // eslint-disable-next-line no-unreachable
   const { schedule } = req.body;
   if (!schedule) return res.status(400).json({ error: 'schedule is required' });
   {
@@ -7947,8 +7970,10 @@ async function createAccount({ name, email, passwordHash, role, barangay_id, lic
 }
 
 function issueLogin(user) {
-  const token = jwt.sign({ user_id: user.user_id, role: user.role, name: user.name }, process.env.JWT_SECRET, { expiresIn: '8h' });
-  return { token, user: { user_id: user.user_id, name: user.name, email: user.email, role: user.role, barangay_id: user.barangay_id } };
+  // lgu_role is for the client only; the server re-reads it from the database on every request.
+  const lguRole = user.role === 'lgu' ? (user.lgu_role || 'admin') : undefined;
+  const token = jwt.sign({ user_id: user.user_id, role: user.role, name: user.name, ...(lguRole ? { lgu_role: lguRole } : {}) }, process.env.JWT_SECRET, { expiresIn: '8h' });
+  return { token, user: { user_id: user.user_id, name: user.name, email: user.email, role: user.role, barangay_id: user.barangay_id, ...(lguRole ? { lgu_role: lguRole } : {}) } };
 }
 
 // purpose: 'signup' (verify a new account) or 'password_reset'.
@@ -8225,6 +8250,7 @@ app.post('/auth/google', async (req, res) => {
   if (user) {
     if (user.status === 'suspended') return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
     if (user.status === 'rejected') return res.status(403).json({ error: 'This account is not active.' });
+    if (user.status === 'invited') return res.status(403).json({ error: 'Please activate your account first using the invitation link sent to your email.' });
     return res.json(issueLogin(user));
   }
 
@@ -8274,28 +8300,16 @@ app.post('/auth/login', async (req, res) => {
   }
 
   if (user.status === 'suspended') {
-    return res.status(403).json({ error: 'This account has been suspended. Contact an administrator.' });
+    return res.status(403).json({ error: user.role === 'lgu' && user.lgu_role && user.lgu_role !== 'admin' ? 'This account has been deactivated. Contact your LGU Administrator.' : 'This account has been suspended. Contact an administrator.' });
   }
   if (user.status === 'rejected') {
     return res.status(403).json({ error: 'This account is not active.' });
   }
+  if (user.status === 'invited') {
+    return res.status(403).json({ error: 'Please activate your account first using the invitation link sent to your email.' });
+  }
 
-  const token = jwt.sign(
-    { user_id: user.user_id, role: user.role, name: user.name },
-    process.env.JWT_SECRET,
-    { expiresIn: '8h' }
-  );
-
-  res.json({
-    token,
-    user: {
-      user_id: user.user_id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      barangay_id: user.barangay_id,
-    },
-  });
+  res.json(issueLogin(user));
 });
 
 // Resident personal subscriptions (Basic / Plus / Premium) -- see residentSubscriptions.js.
@@ -8940,11 +8954,11 @@ app.get('/auth/me', requireAuth, async (req, res) => {
     .maybeSingle();
 
   if (error || !user) return res.status(401).json({ error: 'This account no longer exists.' });
-  if (user.status === 'suspended' || user.status === 'rejected') {
+  if (user.status === 'suspended' || user.status === 'rejected' || user.status === 'invited') {
     return res.status(401).json({ error: 'This account is no longer active.' });
   }
 
-  res.json({ user: req.user });
+  res.json({ user: req.user.role === 'lgu' ? { ...req.user, lgu_role: req.lguRole || req.user.lgu_role || 'admin' } : req.user });
 });
 
 // Fallback only -- the real, admin-editable list lives in Crisis_Escalation_Rule
@@ -9899,6 +9913,51 @@ async function callCompanionModel(body) {
   return { res: { status: 429 }, data: {} };
 }
 
+// ---------------------------------------------------------------------------
+// Distress level for the AI Crisis Companion (panel recommendation).
+//   none / mild / moderate / high / immediate
+// An INDICATOR from the words used plus the resident's own recent check-ins and
+// DASS-21 result (their own data, never anyone else's) -- not a diagnosis.
+// "immediate" comes only from the existing crisis detection (critical risk).
+// ---------------------------------------------------------------------------
+const supportDirectory = require('./supportDirectory');
+const DISTRESS_HIGH_RE = /can'?t (cope|take (it|this) anymore|go on|handle (it|this) anymore)|hopeless|worthless|panic attacks?|breaking down|falling apart|no reason to live|(so|very) (depressed|hopeless)|extremely (depressed|anxious|stressed|overwhelmed)|crying (every|all) (day|night)|di na (nako|ko|jud ko) kaya|dili na (nako|ko) kaya|wala nay paglaum|walay pulos (ko|ako)|kapoy na kaayo (ko )?(mabuhi|sa tanan)|hindi ko na kaya|wala na (akong )?pag-asa|sobrang (stress|lungkot|bigat|kaba)|grabe (na|kaayo) (ang )?(kabalaka|kasubo|stress|kaguol)/i;
+const DISTRESS_MODERATE_RE = /stress(ed|ful)?|anxious|anxiety|depress(ed|ion|ing)?|overwhelm(ed|ing)?|panic|lonely|alone|sad(ness)?|can'?t sleep|insomnia|worr(y|ied)|nervous|scared|afraid|kabalaka|nabalaka|kaguol|naguol|kasubo|nasubo|mingaw|kahadlok|nahadlok|dili makatulog|di makatulog|lungkot|malungkot|nag-?aalala|kinakabahan|balisa|natatakot|hindi makatulog|pagod na pagod/i;
+const DISTRESS_MILD_RE = /tired|exhausted|down|meh|frustrat|bored|upset|kapoy|gikapoy|pagod|medyo|badtrip|nainis|naiinis/i;
+const SEVERE_DASS = new Set(['severe', 'extremely_severe']);
+
+async function assessDistress(message, { userId, isResident, isCrisis, riskLevel }) {
+  if (isCrisis) return { level: riskLevel === 'critical' ? 'immediate' : 'high', basis: ['crisis_check'] };
+  let level = DISTRESS_HIGH_RE.test(message) ? 'high' : DISTRESS_MODERATE_RE.test(message) ? 'moderate' : DISTRESS_MILD_RE.test(message) ? 'mild' : 'none';
+  const basis = level === 'none' ? [] : ['message'];
+  if (!isResident || level === 'none') return { level, basis };
+  // Their own recent records only: latest DASS-21 (45 days) and mood check-ins (7 days).
+  try {
+    const since45 = new Date(Date.now() - 45 * 86400000).toISOString();
+    const since7 = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+    const [{ data: dass }, { data: moods }] = await Promise.all([
+      supabase.from('Assessment_Result').select('depression_severity, anxiety_severity, stress_severity, safety_flag').eq('user_id', userId).gte('created_at', since45).order('created_at', { ascending: false }).limit(1),
+      supabase.from('Mood_Entry').select('mood_level').eq('user_id', userId).gte('entry_date', since7),
+    ]);
+    const a = dass?.[0];
+    const severe = a && (a.safety_flag || [a.depression_severity, a.anxiety_severity, a.stress_severity].some((x) => SEVERE_DASS.has(x)));
+    const lowDays = (moods || []).filter((m) => Number(m.mood_level) <= 2).length;
+    if (severe) basis.push('recent_assessment');
+    if (lowDays >= 3) basis.push('recent_checkins');
+    if (level === 'moderate' && severe) level = 'high';
+    else if (level === 'mild' && (severe || lowDays >= 3)) level = 'moderate';
+  } catch { /* the message alone still decides */ }
+  return { level, basis };
+}
+
+const DISTRESS_GUIDANCE = {
+  mild: 'Distress level: MILD. Validate the feeling warmly. Offer one or two simple, healthy coping ideas (slow breathing, a short walk or stretch, music, journaling, a grounding exercise) and ask one gentle follow-up question. Keep it light and short; do not list hotlines.',
+  moderate: 'Distress level: MODERATE. Give more personal emotional support and one or two practical coping activities that fit what they said. Encourage them to talk to someone they trust. Mention that professional support is available if things feel heavier (a psychologist in OpenUp, or the Cebu support options shown below your reply). Do not diagnose.',
+  high: 'Distress level: HIGH (signs of significant emotional distress from what they shared and/or their own recent check-ins). Start by acknowledging their feelings with compassion. Say gently that you noticed signs they are carrying a lot right now -- an observation, NOT a diagnosis (never say they have depression or an anxiety disorder). Offer one or two immediate, practical steps. Warmly encourage them to reach out to a trusted person or a qualified professional today. Tell them a short list of Cebu mental health support options is shown below your reply; you may name one or two of them from this list only, and never invent phone numbers, addresses, hours or services:\n{LIST}\nIf anything suggests they may be in danger, ask kindly and directly whether they feel safe right now. Do not overwhelm them with a long list in your text.',
+  immediate: 'Distress level: POSSIBLE IMMEDIATE DANGER. Safety comes before everything else. Keep the reply short, calm and warm. Ask directly and compassionately whether they are safe right now and whether they have thought about hurting themselves. Urge them not to stay alone: contact a trusted person now, call 911 or the NCMH Crisis Hotline 1553 (free, 24/7), or go to the nearest hospital emergency room. Tell them Cebu crisis options (such as Tawag Paglaum – Centro Bisaya) are shown below your reply. Do NOT rely on breathing exercises, music or motivational lines. Say clearly that you are an AI and cannot provide emergency help or replace a mental health professional. Never claim that help has been contacted or a referral made unless the app says so.',
+};
+const DISTRESS_TO_RESOURCES = { moderate: 'moderate', high: 'high', immediate: 'immediate' };
+
 app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   const { message, history, conversation_id, preference } = req.body;
   const userId = req.user.user_id;
@@ -9919,6 +9978,8 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
 
   const isCrisis = await detectCrisisRisk(message);
   const riskLevel = isCrisis ? await classifyCrisisLevel(message) : 'none';
+  const distress = await assessDistress(String(message), { userId, isResident: req.user.role === 'resident', isCrisis, riskLevel });
+  const replyLanguage = detectLanguage(String(message));
 
   // Feeds the AI Effectiveness Tracker's detection rate -- never the message
   // itself, just whether this turn tripped the check. Best-effort: a logging
@@ -9975,6 +10036,9 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
   }
   if (preference && COMPANION_PREFERENCE_INSTRUCTIONS[preference]) {
     systemMessages.push({ role: 'system', content: COMPANION_PREFERENCE_INSTRUCTIONS[preference] });
+  }
+  if (DISTRESS_GUIDANCE[distress.level]) {
+    systemMessages.push({ role: 'system', content: DISTRESS_GUIDANCE[distress.level].replace('{LIST}', supportDirectory.promptList(distress.level)) });
   }
   if (isCrisis) {
     systemMessages.push({
@@ -10106,11 +10170,21 @@ app.post('/crisis-companion/chat', requireAuth, async (req, res) => {
     reply: finalReply,
     crisis_detected: isCrisis,
     risk_level: riskLevel,
+    distress_level: distress.level,
+    // Verified Cebu support options for moderate / high / immediate distress (see supportDirectory.js).
+    support_resources: DISTRESS_TO_RESOURCES[distress.level] ? supportDirectory.resourcesFor(DISTRESS_TO_RESOURCES[distress.level], replyLanguage) : null,
     incident_id: incident?.incident_id || null,
     auto_alerts: autoAlerts.map((a) => ({ name: a.name, status: a.status, error: a.error || null })),
     conversation_id: conversationId,
     checked: [...new Set(usedTools.filter(Boolean))],
   });
+});
+
+// GET /crisis-companion/support-directory?level=high&lang=Bisaya -- the Cebu
+// support list (public information, no personal data).
+app.get('/crisis-companion/support-directory', requireAuth, (req, res) => {
+  const level = ['moderate', 'high', 'immediate'].includes(req.query.level) ? req.query.level : 'high';
+  res.json(supportDirectory.resourcesFor(level, req.query.lang || null));
 });
 
 // GET /crisis-companion/conversations — this resident's own past conversations,

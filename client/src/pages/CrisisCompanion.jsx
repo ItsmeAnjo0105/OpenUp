@@ -8,6 +8,7 @@ import Layout from '../components/Layout';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { API_URL, authHeader } from '../config';
 import { playHover, playClick } from '../utils/sound';
+import CebuSupportResources from '../components/CebuSupportResources';
 
 const GREETING = { role: 'assistant', content: "Hi, I'm here with you. You can tell me how you're feeling, or ask me about your OpenUp, like your mood this week or your next appointment. You can talk to me in English, Filipino, or Bisaya." };
 const fmtDate = (d) => new Date(d).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -264,7 +265,7 @@ function CrisisCompanion() {
         setMessages([...newMessages, { role: 'assistant', content: "Sorry, I couldn't respond just now. Please try again in a moment." }]);
         return;
       }
-      setMessages([...newMessages, { role: 'assistant', content: data.reply, checked: data.checked || [], risk: data.risk_level }]);
+      setMessages([...newMessages, { role: 'assistant', content: data.reply, checked: data.checked || [], risk: data.risk_level, support: data.support_resources || null }]);
       if (data.risk_level === 'critical') { setRisk('critical'); setSupportOpen(true); }
       else if (data.crisis_detected) setRisk((r) => (r === 'critical' ? r : 'concern'));
       if (data.incident_id) setIncidentId(data.incident_id);
@@ -531,6 +532,7 @@ function CrisisCompanion() {
                         Checked {m.checked.map((k) => CHECKED_LABEL[k] || 'your records').join(', ')}
                       </p>
                     )}
+                    {m.role === 'assistant' && m.support?.resources?.length > 0 && <CebuSupportResources data={m.support} />}
                   </div>
                 </div>
               ))}

@@ -6,6 +6,7 @@ import {
   IconCalendarRepeat, IconAlertTriangle, IconWallet, IconCreditCard, IconX, IconCircleCheck, IconStar, IconFlag, IconLock,
 } from '@tabler/icons-react';
 import { FeedbackModal, ReportModal } from '../components/SessionFeedback';
+import RescheduleRequestModal from '../components/RescheduleRequestModal';
 import Layout from '../components/Layout';
 import CounselingTabs from '../components/CounselingTabs';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -55,6 +56,7 @@ function PaymentModal({ booking, credits, paymentMode, onClose, onPaid }) {
         { label: 'Date & time', value: formatWhen(booking.schedule) },
         { label: 'Total amount', value: useCredit ? `${peso(amount)} (covered by Care Credit)` : peso(amount) },
         { label: 'Payment method', value: method },
+        { label: 'Policy', value: 'Paid appointments cannot be cancelled or refunded. You can request to reschedule instead; your payment stays valid.' },
       ],
       question: useCredit
         ? 'Please review your payment details. Are you sure you want to use a Care Credit for this appointment?'
@@ -210,8 +212,20 @@ function PaymentCountdown({ dueAt, onExpired }) {
 // confirmed and its time has passed (e.g. the psychologist did not attend).
 const canReport = (b, status) => status === 'completed' || (status === 'confirmed_paid' && new Date(b.schedule) <= new Date());
 
-function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFeedback, onReport }) {
+const RESCHED_STATUS = {
+  pending: ['Waiting for psychologist', 'bg-amber-50 text-amber-800'],
+  approved: ['Approved', 'bg-emerald-50 text-emerald-800'],
+  declined: ['Declined', 'bg-red-50 text-red-700'],
+  withdrawn: ['Withdrawn', 'bg-brand-ink/5 text-brand-ink/60'],
+  expired: ['Expired', 'bg-brand-ink/5 text-brand-ink/60'],
+};
+const CAN_RESCHEDULE = ['pending', 'awaiting_payment', 'reschedule_accepted', 'confirmed_paid'];
+
+function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFeedback, onReport, resched = [], onReschedule, onWithdraw }) {
   const status = deriveStatus(b);
+  const pendingResched = resched.find((r) => r.status === 'pending');
+  const lastDecided = [...resched].reverse().find((r) => r.status === 'approved' || r.status === 'declined');
+  const [showHistory, setShowHistory] = useState(false);
   const responded = fb?.responded.has(b.booking_id);
   const report = fb?.reported.get(b.booking_id);
   const meta = STATUS_META[status];
@@ -261,6 +275,24 @@ function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFee
           {b.proposed_note && <p className="text-xs text-violet-800/80 mt-1">“{b.proposed_note}”</p>}
         </div>
       )}
+      {pendingResched && (
+        <div className="text-sm bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5 mt-3">
+          <p className="font-semibold text-amber-900 flex items-center gap-1.5"><IconCalendarRepeat size={15} /> Rescheduling requested{pendingResched.urgent ? ' · Urgent' : ''}</p>
+          <p className="text-amber-900 mt-1">New time asked: {formatWhen(pendingResched.requested_schedule)}</p>
+          <p className="text-xs text-amber-900/80 mt-0.5">Reason: {pendingResched.reason_label}. Your current appointment stays as it is until {b.Psychologist?.User?.name || 'your psychologist'} approves.</p>
+        </div>
+      )}
+      {!pendingResched && lastDecided && new Date() - new Date(lastDecided.decided_at) < 14 * 86400000 && (
+        <p className={`text-xs rounded-xl px-3 py-2 mt-3 ${lastDecided.status === 'approved' ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>
+          {lastDecided.status === 'approved'
+            ? `Rescheduling approved: moved from ${formatWhen(lastDecided.original_schedule)} to ${formatWhen(lastDecided.final_schedule)}.${lastDecided.was_paid ? ' Your payment stays valid.' : ''}`
+            : `Rescheduling declined — your appointment stays on ${formatWhen(lastDecided.original_schedule)}.`}
+          {lastDecided.decision_note ? ` Note: ${lastDecided.decision_note}` : ''}
+        </p>
+      )}
+      {status === 'confirmed_paid' && new Date(b.schedule) > new Date() && (
+        <p className="text-[11px] text-brand-ink/50 mt-2">Paid appointments can't be cancelled or refunded. You can request to reschedule; your payment stays valid.</p>
+      )}
       {status === 'declined' && b.decline_reason && (
         <p className="text-xs text-red-700 bg-red-50 rounded-xl px-3 py-2 mt-3">Reason: {b.decline_reason}</p>
       )}
@@ -302,6 +334,16 @@ function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFee
             <button onClick={() => onAction('reject-proposal', b)} className="text-sm font-medium px-5 py-2.5 rounded-full border border-red-300 text-red-600 hover:bg-red-50">Reject</button>
           </>
         )}
+        {CAN_RESCHEDULE.includes(status) && new Date(b.schedule) > new Date() && !pendingResched && onReschedule && (
+          <button onClick={() => onReschedule(b, status === 'confirmed_paid' || Boolean(paid))} className="text-sm font-medium px-4 py-2.5 rounded-full border border-brand-primary/40 text-brand-primary hover:bg-brand-primary/5 inline-flex items-center gap-1.5">
+            <IconCalendarRepeat size={15} /> Reschedule Appointment
+          </button>
+        )}
+        {pendingResched && onWithdraw && (
+          <button onClick={() => onWithdraw(pendingResched)} className="text-sm font-medium px-4 py-2.5 rounded-full border border-brand-ink/20 text-brand-ink/70 hover:bg-brand-ink/5">
+            Withdraw rescheduling request
+          </button>
+        )}
         {['pending', 'awaiting_payment', 'reschedule_accepted', 'reschedule_proposed'].includes(status) && !paid && (
           <button onClick={() => onAction('cancel', b)} className="text-sm font-medium px-4 py-2.5 rounded-full border border-brand-ink/20 text-brand-ink/70 hover:bg-brand-ink/5">
             Cancel request
@@ -322,7 +364,28 @@ function AppointmentCard({ b, highlighted, onPay, onAction, onRefresh, fb, onFee
             Session details
           </Link>
         )}
+        {resched.length > 0 && (
+          <button onClick={() => setShowHistory((v) => !v)} aria-expanded={showHistory} className="text-sm font-medium px-4 py-2.5 rounded-full text-brand-ink/60 hover:bg-brand-ink/5">
+            {showHistory ? 'Hide' : 'Show'} appointment history ({resched.length})
+          </button>
+        )}
       </div>
+      {showHistory && (
+        <ol className="mt-3 space-y-2 border-t border-brand-ink/10 pt-3">
+          {resched.map((r) => (
+            <li key={r.request_id} className="text-xs rounded-xl bg-brand-bg/70 px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-brand-ink/80">Requested {new Date(r.created_at).toLocaleDateString('en-PH', { dateStyle: 'medium' })}</span>
+                <span className={`font-semibold px-2 py-0.5 rounded-full ${(RESCHED_STATUS[r.status] || RESCHED_STATUS.expired)[1]}`}>{(RESCHED_STATUS[r.status] || RESCHED_STATUS.expired)[0]}</span>
+              </div>
+              <p className="mt-1 text-brand-ink/70">Original: {formatWhen(r.original_schedule)} → Requested: {formatWhen(r.requested_schedule)}</p>
+              <p className="text-brand-ink/70">Reason: {r.reason_label}{r.reason_details ? ` — “${r.reason_details}”` : ''}</p>
+              {r.final_schedule && <p className="text-brand-ink/70">Final schedule: {formatWhen(r.final_schedule)}</p>}
+              {r.decision_note && <p className="text-brand-ink/70">Psychologist's note: {r.decision_note}</p>}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }
@@ -341,6 +404,18 @@ function Appointments() {
   const [fb, setFb] = useState(null); // { responded: Set, reported: Map, reasons }
   const [rating, setRating] = useState(null);   // booking being rated
   const [reporting, setReporting] = useState(null); // booking being reported
+  const [rescheduling, setRescheduling] = useState(null); // { booking, paid }
+  const [rescheds, setRescheds] = useState([]);
+  const askReschedule = (bk, isPaid) => setDialog({
+    title: 'Reschedule Appointment',
+    message: deriveStatus(bk) === 'pending'
+      ? `Your request with ${bk.Psychologist?.User?.name || 'your psychologist'} hasn't been accepted yet. You can pick a different open time with the same psychologist, and they will review the new time.`
+      : `You'll choose a new open time with ${bk.Psychologist?.User?.name || 'your psychologist'} and give a reason. Your current appointment${isPaid ? ' and payment stay' : ' stays'} as it is until they approve.`,
+    details: [{ label: 'Psychologist', value: bk.Psychologist?.User?.name }, { label: 'Current schedule', value: formatWhen(bk.schedule) }],
+    question: 'Are you sure you want to reschedule this appointment?',
+    cancelLabel: 'Go Back', confirmLabel: 'Yes, Choose a New Time', tone: 'neutral',
+    onConfirm: () => setRescheduling({ booking: bk, paid: isPaid }),
+  });
   const autoOpened = useRef(false);
 
   useEffect(() => {
@@ -357,6 +432,21 @@ function Appointments() {
     const b = data.appointments.find((x) => x.booking_id === highlightId);
     if (b && deriveStatus(b) === 'completed' && !fb.responded.has(b.booking_id)) setTimeout(() => setRating(b), 0);
   }, [fb, data, searchParams, highlightId]);
+
+  useEffect(() => {
+    fetch(`${API_URL}/residents/me/reschedule-requests`, { headers: authHeader() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => { if (d?.requests) setRescheds(d.requests); })
+      .catch(() => {});
+  }, [reloadKey]);
+  // Opened from a link like /appointments?id=12&reschedule=1
+  const reschedAutoOpened = useRef(false);
+  useEffect(() => {
+    if (reschedAutoOpened.current || !data || searchParams.get('reschedule') !== '1' || !highlightId) return;
+    reschedAutoOpened.current = true;
+    const b = data.appointments.find((x) => x.booking_id === highlightId);
+    if (b && CAN_RESCHEDULE.includes(deriveStatus(b))) setTimeout(() => askReschedule(b, deriveStatus(b) === 'confirmed_paid'), 0);
+  }, [data, searchParams, highlightId]);
 
   useEffect(() => {
     fetch(`${API_URL}/residents/me/appointments`, { headers: authHeader() })
@@ -413,16 +503,25 @@ function Appointments() {
         cancelLabel: 'Go Back', confirmLabel: 'Yes, Reject Schedule', tone: 'warning',
         onConfirm: async () => { if (await post(`/bookings/${b.booking_id}/reschedule-response`, { accept: false })) setNotice('You rejected the proposed schedule.'); },
       });
+    } else if (kind === 'withdraw-resched') {
+      setDialog({
+        title: 'Withdraw Rescheduling Request',
+        message: `Your appointment stays on ${formatWhen(b.original_schedule)}. You can send another request later if the limit allows.`,
+        question: 'Withdraw this rescheduling request?',
+        cancelLabel: 'Go Back', confirmLabel: 'Yes, Withdraw', tone: 'neutral',
+        onConfirm: async () => { if (await post(`/reschedule-requests/${b.request_id}/withdraw`)) setNotice('Your rescheduling request was withdrawn.'); },
+      });
     } else if (kind === 'cancel') {
       setDialog({
         title: 'Cancel Appointment',
-        message: `${name} will be notified and the time slot will be released. No payment has been taken.`,
+        message: `${name} will be notified and the time slot will be released. No payment has been taken, so nothing needs to be refunded. Cancellation policy: unpaid requests can be cancelled anytime; paid appointments cannot be cancelled or refunded but can be rescheduled.`,
         question: `Are you sure you want to cancel this appointment with ${name} scheduled for ${when}?`,
         cancelLabel: 'Keep Appointment', confirmLabel: 'Yes, Cancel Appointment', tone: 'warning',
         onConfirm: async () => { if (await post(`/bookings/${b.booking_id}/cancel`)) setNotice('Your appointment was cancelled.'); },
       });
     }
   };
+
 
   const groups = {};
   for (const b of data?.appointments || []) (groups[groupOf(b)] ||= []).push(b);
@@ -451,7 +550,10 @@ function Appointments() {
             <h2 className="font-display text-lg font-semibold mb-3">{g.title} <span className="text-brand-ink/40 font-normal text-sm">({groups[g.key].length})</span></h2>
             <div className="space-y-3">
               {groups[g.key].map((b) => (
-                <AppointmentCard key={b.booking_id} b={b} highlighted={b.booking_id === highlightId} onPay={setPaying} onAction={onAction} onRefresh={reload} fb={fb} onFeedback={setRating} onReport={setReporting} />
+                <AppointmentCard key={b.booking_id} b={b} highlighted={b.booking_id === highlightId} onPay={setPaying} onAction={onAction} onRefresh={reload} fb={fb} onFeedback={setRating} onReport={setReporting}
+                  resched={rescheds.filter((r) => r.booking_id === b.booking_id).sort((x, y) => new Date(x.created_at) - new Date(y.created_at))}
+                  onReschedule={askReschedule}
+                  onWithdraw={(r) => onAction('withdraw-resched', r)} />
               ))}
             </div>
           </section>
@@ -483,6 +585,14 @@ function Appointments() {
           reasons={fb?.reasons || []}
           onClose={() => setReporting(null)}
           onDone={(ref) => { setReporting(null); setNotice(`Your report was submitted (reference ${ref}). The OpenUp team will review it confidentially.`); reload(); }}
+        />
+      )}
+      {rescheduling && (
+        <RescheduleRequestModal
+          booking={rescheduling.booking}
+          paid={rescheduling.paid}
+          onClose={() => setRescheduling(null)}
+          onSubmitted={(d) => { setRescheduling(null); setNotice(d.pending_request ? 'Your requested time was changed. The psychologist will review your request at the new time.' : d.auto_approved ? 'Your appointment was moved to the new time.' : 'Your rescheduling request was sent. Your current appointment stays as it is until your psychologist approves.'); reload(); }}
         />
       )}
       <ConfirmDialog dialog={dialog} onClose={() => setDialog(null)} />

@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom';
 import { playHover, playClick } from '../utils/sound';
 import SidebarNav from './SidebarNav';
 import {
-  Activity, Bot, CreditCard, FileText, LayoutDashboard, Map as MapIcon, PiggyBank, Receipt, ShieldCheck, Stethoscope, TriangleAlert, Users, X,
+  Activity, Bot, CalendarHeart, CreditCard, FileText, LayoutDashboard, Map as MapIcon, PiggyBank, Receipt, ShieldCheck, Stethoscope, TriangleAlert, UserCog, Users, X,
 } from 'lucide-react';
 import logoMark from '../assets/openup-logo-mark.png';
 import { useT } from '../utils/i18n';
+import { LGU_ROLE_LABEL, canOpenLguPage } from '../utils/lguAccess';
 
 const item = (label, path, icon, color) => ({ label, path, icon, color });
 // Resource Allocation is a tab of OpenUp Care Credits, so it keeps that item highlighted.
@@ -22,6 +23,7 @@ const groups = [
   ] },
   { key: 'programs', label: 'Programs & Resources', items: [
     item('Community Wellness Index', '/lgu/wellness-index', Activity, 'bg-lime-400/20'),
+    item('Wellness Programs', '/lgu/programs', CalendarHeart, 'bg-pink-400/20'),
     item('Psychologist Directory', '/lgu/psychologists', Stethoscope, 'bg-violet-400/20'),
   ] },
   { key: 'finance', label: 'Finance & Subscription', items: [
@@ -32,10 +34,20 @@ const groups = [
   { key: 'system', label: 'System & Governance', items: [
     item('AI Effectiveness Tracker', '/lgu/ai-effectiveness', Bot, 'bg-rose-400/20'),
     item('Data Governance & Consent', '/lgu/data-governance', ShieldCheck, 'bg-orange-400/20'),
+    item('User Management', '/lgu/personnel', UserCog, 'bg-blue-400/20'),
   ] },
 ];
 
-function LguSidebar({ sidebarOpen, setSidebarOpen }) {
+// GAD / SK personnel start on their overview and only see the pages they can use.
+const OVERVIEW = item('Overview', '/lgu/overview', LayoutDashboard, 'bg-emerald-400/20');
+function groupsFor(lguRole) {
+  if (!lguRole || lguRole === 'admin') return groups;
+  return groups
+    .map((g) => ({ ...g, items: [...(g.key === 'main' ? [OVERVIEW] : []), ...g.items.filter((i) => canOpenLguPage(lguRole, i.path))] }))
+    .filter((g) => g.items.length);
+}
+
+function LguSidebar({ sidebarOpen, setSidebarOpen, lguRole = 'admin' }) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('openup_sidebar_collapsed') === 'true');
 
@@ -66,14 +78,14 @@ function LguSidebar({ sidebarOpen, setSidebarOpen }) {
       />
 
       <div className={`relative px-5 py-5 flex items-start justify-between shrink-0 ${collapsed ? 'px-3' : ''}`}>
-        <Link to="/lgu/dashboard" className="flex items-center gap-2.5 min-w-0">
+        <Link to={lguRole && lguRole !== 'admin' ? '/lgu/overview' : '/lgu/dashboard'} className="flex items-center gap-2.5 min-w-0">
           <span className="w-9 h-9 rounded-full overflow-hidden bg-white shrink-0 ring-1 ring-white/25 shadow-sm">
             <img src={logoMark} alt="OpenUp" draggable="false" className="w-full h-full object-cover" />
           </span>
           {!collapsed && (
             <div className="min-w-0">
               <p className="font-display text-lg font-bold leading-tight truncate">OpenUp</p>
-              <p className="text-[10px] text-white/50 leading-tight truncate">{t('For Barangays')}</p>
+              <p className="text-[10px] text-white/50 leading-tight truncate">{lguRole && lguRole !== 'admin' ? t(LGU_ROLE_LABEL[lguRole]) : t('For Barangays')}</p>
             </div>
           )}
         </Link>
@@ -91,7 +103,7 @@ function LguSidebar({ sidebarOpen, setSidebarOpen }) {
       </div>
 
       <SidebarNav
-        groups={groups} collapsed={collapsed} storageKey="openup_lgu_nav_open" label="LGU navigation"
+        groups={groupsFor(lguRole)} collapsed={collapsed} storageKey="openup_lgu_nav_open" label="LGU navigation"
         isActive={isLguActive}
       />
 
